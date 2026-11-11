@@ -414,7 +414,8 @@ enum AffinityOutcome<'a> {
 /// - If no routing source is present, the filter returns `Continue` without routing.
 /// - If the model header or MCP tool name is blank, oversized, or invalid, the filter rejects with 400.
 /// - If a matching candidate is found, `ctx.cluster` is set and bounded route-decision metadata is written.
-/// - If no matching candidate is found, the filter rejects with 404.
+/// - If no matching candidate is found, the filter rejects with 404. If no candidate accepts new requests and at least
+///   one matching candidate is `existing_only`, the filter rejects with 429 and `Retry-After: 1`.
 ///
 /// **Selection:** session affinity is resolved first. New requests use the
 /// overlay's selection mode within the first viable producer-defined group.
@@ -428,7 +429,8 @@ enum AffinityOutcome<'a> {
 /// requests are rejected with HTTP 404. Static candidate lists and legacy
 /// flat overlays remain non-empty.
 /// `admission_state=none` is never eligible. `existing_only` is eligible only
-/// through an already-bound session affinity entry.
+/// through an already-bound session affinity entry; when no new candidate is
+/// selectable because of that state, the response is a retryable 429.
 ///
 /// **Metadata:** every request leaves `intelligent_route.outcome` in the
 /// in-process filter metadata: `routed`, `reused`, `no_candidate`, `invalid`,
@@ -710,8 +712,29 @@ impl IntelligentRouteFilter {
         let Some((c, selection_group)) =
             picker::select_candidate(&snap.candidates, &snap.group_index, kind, name, snap.selection_mode)
         else {
-            tracing::debug!(kind = kind.as_str(), name = %name, "intelligent_route: no candidate");
+            let existing_only = snap.candidates.iter().any(|candidate| {
+                candidate.kind == kind
+                    && candidate.name.as_ref() == name
+                    && candidate.admission_state == AdmissionState::ExistingOnly
+            });
             record_outcome(ctx, DecisionOutcome::NoCandidate, Some(kind));
+            if existing_only {
+                tracing::debug!(
+                    kind = kind.as_str(),
+                    name = %name,
+                    serving_revision = snap.semantic_revision.as_deref().unwrap_or("unversioned"),
+                    "intelligent_route: matching candidates reject new admission"
+                );
+                return Ok(FilterAction::Reject(
+                    Rejection::status(429).with_header("retry-after", "1"),
+                ));
+            }
+            tracing::debug!(
+                kind = kind.as_str(),
+                name = %name,
+                serving_revision = snap.semantic_revision.as_deref().unwrap_or("unversioned"),
+                "intelligent_route: no candidate"
+            );
             return Ok(FilterAction::Reject(Rejection::status(404)));
         };
         record_outcome(ctx, DecisionOutcome::Routed, Some(kind));
@@ -2864,7 +2887,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn no_new_and_existing_returns_404() {
+    async fn existing_only_candidates_reject_new_request_with_retryable_429() {
         let snap = make_overlay_snapshot(&[("existing_only", "c-a"), ("none", "c-b")]);
         let filter = make_affinity_filter(Arc::new(ArcSwap::from_pointee(snap)), Some(make_test_affinity()));
         let mut req = crate::test_utils::make_request(Method::POST, "/chat");
@@ -2874,8 +2897,25 @@ mod tests {
         let mut ctx = crate::test_utils::make_filter_context(&req);
         let action = filter.on_request(&mut ctx).await.unwrap();
         assert!(
-            matches!(action, FilterAction::Reject(r) if r.status == 404),
-            "new session with only existing_only/excluded must get 404"
+            matches!(action, FilterAction::Reject(r)
+                if r.status == 429 && r.headers.iter().any(|(name, value)| name == "retry-after" && value == "1")),
+            "new session with only existing_only/excluded candidates must get retryable 429"
+        );
+    }
+
+    #[tokio::test]
+    async fn excluded_candidates_without_admission_capacity_still_return_404() {
+        let snap = make_overlay_snapshot(&[("none", "c-a")]);
+        let filter = make_affinity_filter(Arc::new(ArcSwap::from_pointee(snap)), Some(make_test_affinity()));
+        let mut req = crate::test_utils::make_request(Method::POST, "/chat");
+        req.headers.insert("X-Model", HeaderValue::from_static("llama"));
+        req.headers
+            .insert("x-session-id", HeaderValue::from_static("brand-new"));
+        let mut ctx = crate::test_utils::make_filter_context(&req);
+        let action = filter.on_request(&mut ctx).await.unwrap();
+        assert!(
+            matches!(action, FilterAction::Reject(rejection) if rejection.status == 404),
+            "a matching model with only excluded candidates remains not found"
         );
     }
 

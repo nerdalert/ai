@@ -151,7 +151,8 @@ the request. Non-tool MCP messages skip routing even if a model header exists.
 | Invalid model header or invalid/missing MCP tool name | `invalid` | HTTP 400 |
 | Eligible session binding | `reused` | Continue with the bound candidate |
 | Eligible fresh selection | `routed` | Continue with the selected candidate |
-| Capability has no eligible candidate | `no_candidate` | HTTP 404 |
+| No candidate accepts new requests; at least one matching candidate is `existing_only` | `no_candidate` | HTTP 429 with `Retry-After: 1` |
+| Capability has no matching candidate, or matching candidates are all `none` | `no_candidate` | HTTP 404 |
 
 Skipping routing does not guarantee that a later filter can forward the request.
 Configure a management backend or another route where needed.
@@ -547,7 +548,9 @@ checked before the cookie. Bindings associate the session key and capability
 with a candidate's stable ID. Reordering candidates does not move a bound session
 while the same candidate remains eligible. If it disappears or becomes excluded,
 the filter attempts a new selection and records failover. If no candidate can
-accept a new session, the request receives HTTP 404.
+accept a new session, the request receives HTTP 429 with `Retry-After: 1` if
+an `existing_only` candidate still matches. It receives HTTP 404 if no
+matching candidate remains or all matching candidates are `none`.
 
 Affinity has no implicit storage default. Enabling it requires `store: local`,
 which explicitly opts into process-local lifetime and consistency semantics.
@@ -735,7 +738,8 @@ while overlay policy values use camel case (`roundRobin`, `weightedRandom`).
 | Symptom | Check |
 | --- | --- |
 | HTTP 400 | Promoted model header or MCP tool metadata is invalid |
-| HTTP 404 | Exact capability match, current serving snapshot, admission state, and affinity eligibility |
+| HTTP 404 | Exact capability match, current serving snapshot, and whether every matching candidate is `none` or absent |
+| HTTP 429 | Matching `existing_only` candidate, current serving snapshot, and whether any candidate admits new requests; retry after the response's `Retry-After` interval |
 | Cluster differs from lowest rank | Producer array/group order, selected policy, and existing session binding; rank is not independently sorted |
 | Changed metrics do not move traffic | Producer publication, accepted revision, group policy, and affinity; this filter does not scrape or score metrics |
 | ConfigMap changed but route did not | Directory mount, watcher state, reload logs, semantic revision, and integrity/scope validation |
