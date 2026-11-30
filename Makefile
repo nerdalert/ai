@@ -1000,12 +1000,13 @@ patch-praxis:
 		echo "Already patched — run 'make unpatch-praxis' first"; \
 		exit 1; \
 	fi
-	@printf '\n[patch."https://github.com/praxis-proxy/praxis"]\n\
-	praxis-proxy-core = { path = "../praxis/crates/core" }\n\
-	praxis-proxy-filter = { path = "../praxis/crates/filter" }\n\
-	praxis-proxy-protocol = { path = "../praxis/crates/protocol" }\n\
-	praxis-proxy-tls = { path = "../praxis/crates/tls" }\n\
-	praxis-proxy = { path = "../praxis/crates/server" }\n' >> Cargo.toml
+	@printf '%s\n' \
+		'[patch."https://github.com/praxis-proxy/praxis"]' \
+		'praxis-proxy-core = { path = "../praxis/crates/core" }' \
+		'praxis-proxy-filter = { path = "../praxis/crates/filter" }' \
+		'praxis-proxy-protocol = { path = "../praxis/crates/protocol" }' \
+		'praxis-proxy-tls = { path = "../praxis/crates/tls" }' \
+		'praxis-proxy = { path = "../praxis/crates/server" }' >> Cargo.toml
 	@echo "Patched Cargo.toml to use ../praxis path dependencies"
 
 unpatch-praxis:

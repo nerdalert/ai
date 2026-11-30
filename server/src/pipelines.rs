@@ -390,10 +390,10 @@ fn config_str<'a>(entry: &'a FilterEntry, field: &str) -> Option<&'a str> {
         .and_then(serde_yaml::Value::as_str)
 }
 
-/// Clone `registry` and hand it the proxy's shared sub-request `connector` as
-/// its policy connector, so every `policy` filter `build_with_chains`
-/// constructs from the returned registry dials through one runtime's keepalive
-/// pool, admission limit, and circuit breaker instead of opening its own.
+/// Clone `registry` and hand it the proxy's shared sub-request `connector` and
+/// upstream CA bundle, so every `policy` filter `build_with_chains` constructs
+/// from the returned registry uses one runtime's connection pool and verified
+/// TLS trust contract instead of opening its own.
 ///
 /// Cloning (rather than mutating the caller's registry) keeps the connector
 /// scoped to this build: praxis core's per-runtime `runtime_registry` has the
@@ -405,6 +405,7 @@ fn runtime_registry_with_policy_connector(
 ) -> FilterRegistry {
     let mut runtime = registry.clone();
     runtime.set_policy_connector(subrequest_client.connector());
+    runtime.set_policy_trust_anchors(subrequest_client.upstream_ca());
     runtime
 }
 

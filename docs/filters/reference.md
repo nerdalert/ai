@@ -55,6 +55,7 @@ Promote model names and select upstream clusters or provider-local backends.
 | [`llmisvc_model_provider_resolver`](routing/llmisvc_model_provider_resolver.md) | Rewrites publisher-ID body `model` values to the short model name for `LLMISvc` / `KServe` routing; the routing header is left unchanged. |
 | [`model_to_header`](routing/model_to_header.md) | Promotes the JSON `"model"` field from the request body to a request header. |
 | [`model_to_provider`](routing/model_to_provider.md) | Maps stable client-facing model IDs to existing upstream clusters and provider-specific target models. |
+| [`provider_profile`](routing/provider_profile.md) | Applies the selected provider's OpenAI-compatible path and model rewrite. |
 | [`provider_route`](routing/provider_route.md) | Exact provider-local mapping from an authenticated intelligent routing selection to a private backend cluster. |
 
 ## Guardrails, limits, and metering

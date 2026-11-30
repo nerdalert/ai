@@ -1,0 +1,43 @@
+{
+  "schema_version": "1.0.0",
+  "revision": {
+    "kind": "content_addressed",
+    "algorithm": "sha256",
+    "value": "bda973c20ffe03da1d93c9e95e9163e142443464dc0a4f054369e320d3650cfa"
+  },
+  "content_digest": {
+    "algorithm": "sha256",
+    "value": "bda973c20ffe03da1d93c9e95e9163e142443464dc0a4f054369e320d3650cfa"
+  },
+  "scope": {
+    "network": "fixture-network",
+    "gateway": "fixture-gateway",
+    "namespace": "grid-fixture",
+    "local_site": "fixture-site"
+  },
+  "provenance": {
+    "producer": "praxis-ai-inference-fixture",
+    "producer_version": "1",
+    "source_name": "fixture-network",
+    "source_uid": "fixture-only",
+    "source_generation": 1,
+    "rendered_at": "2026-10-17T00:00:00Z"
+  },
+  "overlay": {
+    "local_site": "fixture-site",
+    "network": "fixture-network",
+    "candidates": [
+      {
+        "kind": "inference_model",
+        "name": "fixture-openai-compatible-model",
+        "site": "fixture-site",
+        "cluster": "openai-backend",
+        "fresh": true,
+        "stable_id": "fixture-openai-compatible-candidate",
+        "api_format": "openai-chat",
+        "path": "/provider/v2/chat/completions",
+        "target_model": "gpt-fixture-target"
+      }
+    ]
+  }
+}

@@ -499,6 +499,7 @@ const REPLAY_CONTAINED_FILTERS: &[&str] = &[
     "openai_responses_to_chat_completions",
     "aws_sigv4_sign",
     "model_to_provider",
+    "provider_profile",
     "router",
     "load_balancer",
 ];
@@ -911,26 +912,32 @@ fn is_file_resource_key(key: &str) -> bool {
 
 /// One checked-in, non-secret routing profile used by the provider-aware
 /// translation replay fixture. No scenario may choose an arbitrary local file.
-const FIXTURE_OVERLAY_RELATIVE_PATH: &str = "tests/integration/fixtures/inference/routing/openai-to-anthropic.json";
+const FIXTURE_OVERLAY_RELATIVE_PATHS: &[&str] = &[
+    "tests/integration/fixtures/inference/routing/openai-to-anthropic.json",
+    "tests/integration/fixtures/inference/routing/openai-to-openai-compatible.json",
+];
 
 /// Resolve the fixture overlay from the package root without trusting the
 /// process working directory.
-fn fixture_overlay_path() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(FIXTURE_OVERLAY_RELATIVE_PATH)
+fn fixture_overlay_path(relative_path: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(relative_path)
 }
 
 /// Rewrite only the checked-in fixture overlay path, so replay data cannot
 /// select an arbitrary local file.
 fn patch_fixture_overlay_path(source: &str) -> Result<String, FixtureError> {
-    patch_overlay_path(source, &fixture_overlay_path())
+    let mut patched = source.to_owned();
+    for relative_path in FIXTURE_OVERLAY_RELATIVE_PATHS {
+        let overlay_path = fixture_overlay_path(relative_path);
+        patched = patch_overlay_path(&patched, &overlay_path, relative_path)?;
+    }
+    Ok(patched)
 }
 
 /// Rewrite only references to the checked-in fixture overlay. Other paths in
 /// replay configs are left untouched rather than opened as local files.
-fn patch_overlay_path(source: &str, overlay_path: &Path) -> Result<String, FixtureError> {
-    if !source.contains(FIXTURE_OVERLAY_RELATIVE_PATH) {
+fn patch_overlay_path(source: &str, overlay_path: &Path, relative_path: &str) -> Result<String, FixtureError> {
+    if !source.contains(relative_path) {
         return Ok(source.to_owned());
     }
     let path = overlay_path
@@ -945,7 +952,7 @@ fn patch_overlay_path(source: &str, overlay_path: &Path) -> Result<String, Fixtu
     if source.contains(path) {
         return Ok(source.to_owned());
     }
-    Ok(source.replace(FIXTURE_OVERLAY_RELATIVE_PATH, path))
+    Ok(source.replace(relative_path, path))
 }
 
 /// Accept only the canonical checked-in overlay used by this replay fixture.
@@ -956,10 +963,11 @@ fn is_fixture_overlay_path(value: &serde_yaml::Value) -> bool {
     let Ok(actual) = Path::new(path).canonicalize() else {
         return false;
     };
-    let Ok(expected) = fixture_overlay_path().canonicalize() else {
-        return false;
-    };
-    actual == expected
+    FIXTURE_OVERLAY_RELATIVE_PATHS.iter().any(|relative_path| {
+        fixture_overlay_path(relative_path)
+            .canonicalize()
+            .is_ok_and(|expected| actual == expected)
+    })
 }
 
 /// Accepts SQLite URLs and scheme-less paths that replay replaces in memory.
@@ -2116,14 +2124,15 @@ mod tests {
             ScenarioExpectation, ScenarioTurn, SseFrame, WireFixture, bounds::MAX_SCENARIO_REQUEST_BODY_BYTES,
             sanitize::RedactionRules,
         },
-        ScenarioRunner, ScriptedHttpServer, SseEventMembership, build_replay_config, build_replay_config_with_aliases,
-        compare_imported_requests, config_contains_endpoint_address, connector_tool_policy,
-        contain_replay_external_resources, finish_backend_after_proxy_shutdown, fixture_comparison_value,
-        has_only_normal_relative_components, is_network_value_key, is_replay_contained_filter,
-        load_and_validate_config_source, mcp_tool_would_dial, patch_overlay_path, resolve_example_config_path,
-        send_recorded_request, validate_endpoint_collection, validate_generic_network_string,
-        validate_network_string_with_context, validate_replay_filters, validate_replay_network_value,
-        validate_scenario_requests, validate_singular_endpoint, validate_sse_events, validate_upstream_inputs,
+        FIXTURE_OVERLAY_RELATIVE_PATHS, ScenarioRunner, ScriptedHttpServer, SseEventMembership, build_replay_config,
+        build_replay_config_with_aliases, compare_imported_requests, config_contains_endpoint_address,
+        connector_tool_policy, contain_replay_external_resources, finish_backend_after_proxy_shutdown,
+        fixture_comparison_value, has_only_normal_relative_components, is_network_value_key,
+        is_replay_contained_filter, load_and_validate_config_source, mcp_tool_would_dial, patch_overlay_path,
+        resolve_example_config_path, send_recorded_request, validate_endpoint_collection,
+        validate_generic_network_string, validate_network_string_with_context, validate_replay_filters,
+        validate_replay_network_value, validate_scenario_requests, validate_singular_endpoint, validate_sse_events,
+        validate_upstream_inputs,
     };
     use crate::{example_config_path, free_port_guard, proxy::blocked_proxy_guard_for_test};
 
@@ -2218,7 +2227,7 @@ mod tests {
         let source = "filter_chains: []\n";
         let missing_overlay = Path::new("/path/that/does/not/exist/openai-to-anthropic.json");
         assert_eq!(
-            patch_overlay_path(source, missing_overlay).unwrap(),
+            patch_overlay_path(source, missing_overlay, FIXTURE_OVERLAY_RELATIVE_PATHS[0]).unwrap(),
             source,
             "configs without the fixture overlay must not depend on its file"
         );

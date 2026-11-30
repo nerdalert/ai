@@ -210,6 +210,7 @@ const REQUEST_MUTATORS: &[&str] = &[
     "openai_chat_completions_to_anthropic",
     "openai_chat_completions_to_bedrock_converse",
     "openai_chat_completions_to_vertexai_gemini",
+    "provider_profile",
     "anthropic_messages_to_vertexai_anthropic",
     "openai_responses_to_chat_completions",
 ];
@@ -291,6 +292,7 @@ fn active_witnesses() -> BTreeSet<String> {
             "openai_chat_completions_to_vertexai_gemini",
             "vertex/fallback-response-id",
         ),
+        ("provider_profile", "openai_legacy/openai-compatible-provider-profile"),
         (
             "anthropic_messages_to_vertexai_anthropic",
             "vertex/anthropic-wire-translation",

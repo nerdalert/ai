@@ -1,0 +1,31 @@
+version: 1
+id: openai_legacy/openai-compatible-provider-profile
+description: Apply the selected OpenAI-compatible provider path and target model while retaining the public request model for selection.
+protocol: openai_chat_completions
+example_config: openai-selected-provider-profile-fixture.yaml
+upstream_authority: 127.0.0.1:8002
+features:
+  - external_model.openai.request.provider_profile
+turns:
+  - name: selected-provider-profile
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type:
+          - application/json
+      body:
+        kind: json
+        value:
+          model: ${MODEL}
+          messages:
+            - role: user
+              content: Say hello.
+          stream: false
+    expect:
+      client_status: 200
+      client_body_kind: json
+      upstream_path: /provider/v2/chat/completions
+      upstream_body_kind: json
+      client_sse_events: []
+      upstream_sse_events: []

@@ -3,7 +3,7 @@
 
 //! Shared sub-request client construction from runtime configuration.
 
-use std::{thread::JoinHandle, time::Duration};
+use std::{sync::Arc, thread::JoinHandle, time::Duration};
 
 use praxis_core::{
     circuit::CircuitBreakerConfig,
@@ -33,12 +33,18 @@ const CIRCUIT_IDLE_THRESHOLD: Duration = Duration::from_secs(600); // 10 min
 /// `subrequest_circuit_breaker` through one [`SubRequestConnectorOptions`]
 /// path so startup and `--validate`/`--dump` cannot drift. Absent circuit-breaker
 /// configuration leaves isolation disabled, matching [`SubRequestConnector::new`].
+/// Loads `runtime.upstream_ca_file` for all runtime sub-requests, including
+/// Policy HTTP callouts.
 ///
 /// [`SubRequestClient`]: praxis_core::subrequest::SubRequestClient
 /// [`SubRequestConnectorOptions`]: praxis_core::subrequest::SubRequestConnectorOptions
 /// [`SubRequestConnector::new`]: praxis_core::subrequest::SubRequestConnector::new
-#[must_use]
-pub fn create_subrequest_client(config: &Config) -> SubRequestClient {
+///
+/// # Errors
+///
+/// Returns an error when the configured upstream CA bundle cannot be read or
+/// parsed.
+pub fn create_subrequest_client(config: &Config) -> Result<SubRequestClient, Box<dyn std::error::Error + Send + Sync>> {
     // Constructing the connector builds a rustls client configuration. Keep
     // provider installation at this boundary so library callers and test
     // executables are safe even when they do not enter through `main`.
@@ -62,7 +68,12 @@ pub fn create_subrequest_client(config: &Config) -> SubRequestClient {
             }),
     });
     let response_ceiling = buffered_response_limit(config);
-    SubRequestClient::with_max_response_bytes(connector, response_ceiling)
+    let mut client = SubRequestClient::with_max_response_bytes(connector, response_ceiling);
+    if let Some(path) = config.runtime.upstream_ca_file.as_deref() {
+        let cached = praxis_tls::CachedCaCerts::from_pem_file(path)?;
+        client = client.with_upstream_ca(Arc::new(cached));
+    }
+    Ok(client)
 }
 
 /// Buffered callout responses must satisfy both the transfer and memory bounds.
@@ -150,6 +161,39 @@ mod tests {
 
     use super::*;
 
+    fn test_client(config: &Config) -> SubRequestClient {
+        create_subrequest_client(config).expect("test runtime config should build a sub-request client")
+    }
+
+    #[test]
+    fn upstream_ca_file_is_loaded_and_invalid_bundle_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let ca_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/integration/fixtures/fips/ca-cert.pem")
+            .canonicalize()
+            .unwrap();
+
+        let config = minimal_config(&format!("runtime:\n  upstream_ca_file: '{}'\n", ca_path.display()));
+        let client = create_subrequest_client(&config).expect("valid runtime CA should load");
+        assert_eq!(
+            client
+                .upstream_ca()
+                .expect("runtime CA should be retained")
+                .der_certs()
+                .len(),
+            1,
+            "the runtime's CA bundle should reach the shared sub-request client"
+        );
+
+        let invalid_path = dir.path().join("invalid-ca.pem");
+        std::fs::write(&invalid_path, "not a CA bundle").unwrap();
+        let invalid_config = minimal_config(&format!("runtime:\n  upstream_ca_file: '{}'\n", invalid_path.display()));
+        assert!(
+            create_subrequest_client(&invalid_config).is_err(),
+            "an unreadable or invalid runtime CA bundle must prevent client construction"
+        );
+    }
+
     #[test]
     fn buffered_callouts_inherit_both_response_limits() {
         for (limits, expected) in [
@@ -165,7 +209,7 @@ mod tests {
             let config = minimal_config(&format!(
                 "body_limits: {{ {limits} }}\ninsecure_options: {{ allow_unbounded_body: true }}"
             ));
-            let client = create_subrequest_client(&config);
+            let client = test_client(&config);
             assert_eq!(client.max_response_bytes(), expected, "callout ceiling for {limits}");
         }
     }
@@ -181,7 +225,7 @@ mod tests {
             let mut config = minimal_config("");
             config.body_limits.max_buffer_bytes = buffer_cap.try_into().unwrap();
             config.body_limits.max_response_bytes = response_cap;
-            let client = create_subrequest_client(&config);
+            let client = test_client(&config);
             assert_eq!(
                 client.max_response_bytes(),
                 expected,
@@ -192,7 +236,7 @@ mod tests {
 
     #[test]
     fn absent_circuit_breaker_leaves_isolation_disabled() {
-        let client = create_subrequest_client(&minimal_config(""));
+        let client = test_client(&minimal_config(""));
         let debug = format!("{client:?}");
         assert!(
             debug.contains("circuit_breakers: false"),
@@ -207,7 +251,7 @@ mod tests {
 
     #[test]
     fn configured_circuit_breaker_enables_shared_connector() {
-        let client = create_subrequest_client(&minimal_config(
+        let client = test_client(&minimal_config(
             "
 runtime:
   subrequest_pool_size: 16
@@ -245,7 +289,7 @@ runtime:
     recovery_window_secs: 30
 ",
         );
-        let client = create_subrequest_client(&config);
+        let client = test_client(&config);
         let registry = crate::build_full_registry(&client);
         // The file-search filter binds an outbound chain at construction, so it
         // must be built through `build_with_chains` (which supplies the
@@ -269,7 +313,7 @@ runtime:
 
     #[tokio::test]
     async fn configured_breaker_trips_on_connect_failure() {
-        let client = create_subrequest_client(&minimal_config(
+        let client = test_client(&minimal_config(
             "
 runtime:
   subrequest_circuit_breaker:
@@ -293,7 +337,7 @@ runtime:
 
     #[tokio::test]
     async fn absent_breaker_does_not_fail_fast_as_circuit_open() {
-        let client = create_subrequest_client(&minimal_config(""));
+        let client = test_client(&minimal_config(""));
         let peer_addr = closed_loopback_addr();
         let first = execute_against(&client, &peer_addr).await;
         assert!(
@@ -310,7 +354,7 @@ runtime:
     #[test]
     fn eviction_spawn_is_noop_when_breaker_absent() {
         let config = minimal_config("");
-        let client = create_subrequest_client(&config);
+        let client = test_client(&config);
         let shutdown = CancellationToken::new();
         assert!(
             spawn_circuit_eviction_if_configured(&config, &client, &shutdown).is_none(),
@@ -328,7 +372,7 @@ runtime:
     recovery_window_secs: 30
 ",
         );
-        let client = create_subrequest_client(&config);
+        let client = test_client(&config);
         let shutdown = CancellationToken::new();
         let handle = spawn_circuit_eviction_if_configured(&config, &client, &shutdown)
             .expect("configured breaker should spawn eviction");
@@ -345,7 +389,7 @@ runtime:
 
     #[tokio::test]
     async fn eviction_loop_ticks_then_exits_on_shutdown() {
-        let client = create_subrequest_client(&minimal_config(
+        let client = test_client(&minimal_config(
             "
 runtime:
   subrequest_circuit_breaker:

@@ -28,6 +28,9 @@ const SKIP: &[&str] = &[
     "json-rpc-routing.yaml",
     "mcp-classifier-routing.yaml",
     "model-to-header-routing.yaml",
+    // Fixture-only config backing the selected-provider-profile inference
+    // fixture; exercised via the replay harness, not a `.rs` example test.
+    "openai-selected-provider-profile-fixture.yaml",
     "openai/conversations/conversations.yaml",
     "openai/responses/agentic-loop-fixture.yaml",
     "openai/responses/file-search-chat-completions-fixture.yaml",

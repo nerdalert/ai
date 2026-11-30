@@ -12,6 +12,7 @@ scope:
   - openai_chat_completions_to_vertexai_gemini
   - anthropic_messages_to_vertexai_anthropic
   - openai_chat_completions_to_anthropic_messages
+  - openai_selected_provider_profile
 features:
   - id: bedrock.converse.request.text
     scopes:
@@ -956,6 +957,15 @@ features:
     status: synthetic_only
     scenarios:
       - openai_legacy/anthropic-version-sampling
+    providers:
+      synthetic:
+        status: synthetic_only
+  - id: external_model.openai.request.provider_profile
+    scopes:
+      - openai_selected_provider_profile
+    status: synthetic_only
+    scenarios:
+      - openai_legacy/openai-compatible-provider-profile
     providers:
       synthetic:
         status: synthetic_only

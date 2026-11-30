@@ -138,8 +138,8 @@ fn selected_anthropic_and_openai_candidates_keep_distinct_request_profiles() {
 
     let openai_request = post_request(&openai.requests());
     assert_eq!(
-        openai_request.uri, "/v1/chat/completions",
-        "OpenAI selection must preserve the Chat Completions path"
+        openai_request.uri, "/provider/v2/chat/completions",
+        "OpenAI selection must use the selected provider path"
     );
     let openai_body: Value = serde_json::from_str(&openai_request.body).expect("pass-through Chat Completions JSON");
     assert_eq!(
@@ -323,7 +323,7 @@ fn provider_overlay(anthropic_only: bool) -> String {
         candidates.push(json!({
             "kind":"inference_model", "name":"client-model", "site":"site-a", "cluster":"openai-backend",
             "fresh":true, "selection_group":0, "stable_id":"model/provider-openai",
-            "api_format":"openai-chat", "path":"/v1/chat/completions", "target_model":"gpt-target",
+            "api_format":"openai-chat", "path":"/provider/v2/chat/completions", "target_model":"gpt-target",
             "credential":{"strategy":"bearer_token","secretRef":{"name":"openai-secret","namespace":"grid-demo","key":"token"}}
         }));
     }

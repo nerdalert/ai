@@ -46,7 +46,7 @@ pub fn test_subrequest_client() -> praxis_core::subrequest::SubRequestClient {
 /// Shared client honoring runtime connector settings, including the circuit breaker.
 fn configured_subrequest_client(config: &Config) -> praxis_core::subrequest::SubRequestClient {
     crate::net::tls::ensure_crypto_provider();
-    praxis_ai::create_subrequest_client(config)
+    praxis_ai::create_subrequest_client(config).expect("test proxy configuration should build a sub-request client")
 }
 
 // -----------------------------------------------------------------------------

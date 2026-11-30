@@ -17,19 +17,20 @@
 //! | `intelligent_route.credential.namespace` | `"grid-system"` |
 //! | `intelligent_route.credential.key` | `"token"` |
 //!
-//! This filter reads those keys, looks up the matching token in its configured
-//! credential map, removes the incoming `Authorization`, `x-api-key`, and
-//! configured injection-header values, and sets exactly one provider credential
-//! header on the upstream request: `Authorization: Bearer <token>` for
-//! `bearer_token`, or the raw token in the configured `header` (default
-//! `x-api-key`) for `apikey`. The filter must appear after the routing filter
-//! in the filter chain.
+//! This filter always removes incoming `Authorization`, `x-api-key`, and
+//! configured injection-header values so client credentials cannot become
+//! provider authority. When a trusted route selected a credential, it looks up
+//! the matching token and sets exactly one provider credential header on the
+//! upstream request: `Authorization: Bearer <token>` for `bearer_token`, or
+//! the raw token in the configured `header` (default `x-api-key`) for
+//! `apikey`. The filter must appear after the routing filter in the filter
+//! chain.
 //!
 //! # Behaviour
 //!
 //! | State | Action |
 //! |---|---|
-//! | No `intelligent_route.credential.name` metadata | No-op — candidate has no credential |
+//! | No `intelligent_route.credential.name` metadata | Continue without a provider credential; strip caller credentials |
 //! | Metadata present, matching entry found | Inject the configured credential header |
 //! | Metadata present, no matching entry | Reject 503 (fail closed) |
 //! | Overlay strategy differs from the configured strategy | Reject 503 (fail closed) |
@@ -580,6 +581,13 @@ impl HttpFilter for CredentialInjectFilter {
         reason = "request filter preserves the security decision as one operation"
     )]
     async fn on_request(&self, ctx: &mut HttpFilterContext<'_>) -> Result<FilterAction, FilterError> {
+        // Client credentials are admission credentials, never provider
+        // credentials. Remove every header that this filter could inject even
+        // when the selected route has no provider credential.
+        for header in &self.credential_headers {
+            ctx.request_headers_to_remove.push(header.clone());
+        }
+
         let Some(selected) = selected_credential_ref(ctx) else {
             tracing::debug!("credential_inject: no selected credential; skipping");
             return Ok(FilterAction::Continue);
@@ -652,9 +660,6 @@ impl HttpFilter for CredentialInjectFilter {
             format!("credential_inject: invalid resolved credential header: {e}").into()
         })?;
         // A projected route can select a different credential than the startup table.
-        for header in &self.credential_headers {
-            ctx.request_headers_to_remove.push(header.clone());
-        }
         ctx.request_headers_to_set.push((header_name.clone(), header_value));
 
         Ok(FilterAction::Continue)
@@ -1235,9 +1240,13 @@ mod tests {
     // -------------------------------------------------------------------------
 
     #[tokio::test]
-    async fn no_selected_credential_is_noop() {
+    async fn no_selected_credential_strips_client_credentials_without_injecting() {
         let f = make_filter_with_value("sname", "sns", "skey", "tok");
-        let req = crate::test_utils::make_request(Method::POST, "/chat");
+        let mut req = crate::test_utils::make_request(Method::POST, "/chat");
+        req.headers
+            .insert(AUTHORIZATION, HeaderValue::from_static("Bearer maas-client-key"));
+        req.headers
+            .insert("x-api-key", HeaderValue::from_static("client-provider-key"));
         let mut ctx = crate::test_utils::make_filter_context(&req);
 
         let action = f.on_request(&mut ctx).await.unwrap();
@@ -1248,6 +1257,12 @@ mod tests {
         assert!(
             ctx.request_headers_to_set.is_empty(),
             "no Authorization injected without credential"
+        );
+        assert!(ctx.request_headers_to_remove.contains(&AUTHORIZATION));
+        assert!(
+            ctx.request_headers_to_remove
+                .contains(&HeaderName::from_static("x-api-key")),
+            "client MaaS and provider keys must not reach a credentialless provider"
         );
     }
 

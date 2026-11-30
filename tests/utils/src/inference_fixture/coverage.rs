@@ -1223,6 +1223,7 @@ mod tests {
                 "openai_chat_completions_to_vertexai_gemini",
                 "anthropic_messages_to_vertexai_anthropic",
                 "openai_chat_completions_to_anthropic_messages",
+                "openai_selected_provider_profile",
             ]
         );
         assert_eq!(
@@ -1333,6 +1334,7 @@ mod tests {
                 vec!["openai_responses_to_chat_completions"],
                 vec!["openai_chat_completions_to_anthropic_messages"],
                 vec!["openai_chat_completions_to_anthropic_messages"],
+                vec!["openai_selected_provider_profile"],
                 vec!["openai_responses_to_chat_completions"],
                 vec!["responses_native_passthrough"],
                 vec!["responses_agentic_loop"],
@@ -1453,11 +1455,12 @@ mod tests {
                 CoverageStatus::SyntheticOnly,
                 CoverageStatus::SyntheticOnly,
                 CoverageStatus::SyntheticOnly,
+                CoverageStatus::SyntheticOnly,
             ]
         );
-        assert_eq!(report.features_total, 106, "manifest feature inventory count");
-        assert_eq!(report.scenarios_total, 82, "manifest scenario inventory count");
-        assert_eq!(report.recordings_total, 87, "manifest recording inventory count");
+        assert_eq!(report.features_total, 107, "manifest feature inventory count");
+        assert_eq!(report.scenarios_total, 83, "manifest scenario inventory count");
+        assert_eq!(report.recordings_total, 88, "manifest recording inventory count");
         assert_eq!(
             scenarios.keys().collect::<Vec<_>>(),
             vec![
@@ -1492,6 +1495,7 @@ mod tests {
                 "messages/upstream-error-unknown-type",
                 "openai_legacy/anthropic-json-sse-error",
                 "openai_legacy/anthropic-version-sampling",
+                "openai_legacy/openai-compatible-provider-profile",
                 "responses/agentic-deferred-mcp-connectors",
                 "responses/agentic-parallel-tool-calls",
                 "responses/agentic-status-less-function-call",
@@ -1545,7 +1549,7 @@ mod tests {
                 "vertex/thought-usage",
             ]
         );
-        assert_eq!(manifest.features.len(), 106, "manifest must declare every feature");
+        assert_eq!(manifest.features.len(), 107, "manifest must declare every feature");
         assert_eq!(manifest.version, 1);
         assert_eq!(
             manifest
@@ -2002,6 +2006,10 @@ mod tests {
                 (
                     &"external_model.anthropic.request.version_sampling".to_owned(),
                     &vec!["openai_legacy/anthropic-version-sampling".to_owned()]
+                ),
+                (
+                    &"external_model.openai.request.provider_profile".to_owned(),
+                    &vec!["openai_legacy/openai-compatible-provider-profile".to_owned()]
                 ),
                 (
                     &"responses.chat.access_programs".to_owned(),
