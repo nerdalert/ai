@@ -14,6 +14,10 @@ use crate::GcpAdcFilter;
 use crate::HttpCalloutFilter;
 #[cfg(feature = "inflight-tracker-filter")]
 use crate::InFlightTrackerFilter;
+#[cfg(feature = "semantic-route")]
+use crate::SemanticRouteCommitFilter;
+#[cfg(feature = "semantic-route")]
+use crate::SemanticRouteFilter;
 #[cfg(feature = "aws-sigv4-filter")]
 use crate::Sigv4SignFilter;
 #[cfg(feature = "token-ceiling-filter")]
@@ -63,7 +67,7 @@ pub fn register_ai_filters(registry: &mut FilterRegistry, subrequest_client: Opt
     );
     #[cfg(feature = "openai-responses")]
     register_openai_responses_filters(registry, subrequest_client);
-    register_routing_filters(registry);
+    register_routing_filters(registry, subrequest_client);
     register_vertex_filters(registry);
 }
 
@@ -314,13 +318,31 @@ fn register_external_metering(registry: &mut FilterRegistry, subrequest_client: 
 }
 
 /// Register intelligent routing filters.
-fn register_routing_filters(registry: &mut FilterRegistry) {
+fn register_routing_filters(registry: &mut FilterRegistry, _subrequest_client: Option<&SubRequestClient>) {
     praxis_filter::register_filters!(
         @register registry,
         http "intelligent_route" => IntelligentRouteFilter::from_config
     );
     register_routing_security_filter(registry, "provider_route", ProviderRouteFilter::from_config);
     register_routing_security_filter(registry, "credential_inject", CredentialInjectFilter::from_config);
+    #[cfg(feature = "semantic-route")]
+    {
+        let client = _subrequest_client
+            .cloned()
+            .unwrap_or_else(|| crate::isolated_subrequest_client(4));
+        registry
+            .register_chain_binding(
+                "semantic_route",
+                std::sync::Arc::new(move |config, binding| {
+                    SemanticRouteFilter::from_config_with_binding(config, binding, client.clone())
+                }),
+            )
+            .unwrap_or_else(|_| panic!("duplicate filter name: 'semantic_route'"));
+        praxis_filter::register_filters!(
+            @register registry,
+            http "semantic_route_commit" => SemanticRouteCommitFilter::from_config
+        );
+    }
 }
 
 /// Register a routing HTTP filter as security-critical.
@@ -756,6 +778,8 @@ mod tests {
         for name in expected {
             assert!(names.contains(&name), "expected {name} in registry");
         }
+        #[cfg(feature = "semantic-route")]
+        assert!(names.contains(&"semantic_route"), "semantic_route is feature gated");
     }
 
     #[cfg(feature = "openai-responses")]

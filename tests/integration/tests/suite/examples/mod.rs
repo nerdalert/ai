@@ -152,6 +152,8 @@ mod openai_responses_store_postgres_mtls;
 mod openai_retained_file_resolve;
 #[cfg(feature = "store-sqlite")]
 mod openai_retained_stream;
+#[cfg(feature = "semantic-route")]
+mod semantic_route;
 // The state-ownership example selects the SQLite store backend.
 #[cfg(feature = "store-sqlite")]
 mod openai_responses_to_chat_completions;

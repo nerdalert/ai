@@ -224,6 +224,8 @@ fn build_listener_pipelines(
         let request_body_limit = config.body_limits.max_request_bytes;
         #[cfg(feature = "token-rate-limit-filter")]
         validate_shared_token_quota_pipeline(&entries, &chains, &listener.name)?;
+        #[cfg(feature = "semantic-route")]
+        validate_semantic_route_chain(&entries, &listener.name)?;
         let mut pipeline = FilterPipeline::build_with_chains(
             &mut entries,
             &registry,
@@ -854,6 +856,100 @@ fn validate_unconditional_closed(
     Ok(())
 }
 
+/// Restrict the first semantic-routing slice to the chain whose model and body
+/// consumers were inspected: Basic Auth, body-model promotion, semantic
+/// selection, intelligent routing, selected-body rewrite, then the load
+/// balancer. Model-dependent policy, quota, metrics, signing, translation,
+/// state, custom body writers, provider-hop mapping, and iterative retries need
+/// their own typed-model and canonical-body proof before they can join this
+/// chain.
+#[cfg(feature = "semantic-route")]
+fn validate_semantic_route_chain(
+    entries: &[FilterEntry],
+    listener_name: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    const ACCEPTED: [&str; 6] = [
+        "basic_auth",
+        "model_to_header",
+        "semantic_route",
+        "intelligent_route",
+        "semantic_route_commit",
+        "load_balancer",
+    ];
+    if !entries.iter().any(|entry| entry.filter_type == "semantic_route") {
+        return Ok(());
+    }
+    let actual: Vec<&str> = entries.iter().map(|entry| entry.filter_type.as_str()).collect();
+    if actual != ACCEPTED {
+        return Err(format!(
+            "listener '{listener_name}': semantic_route currently supports only the unconditional chain {}",
+            ACCEPTED.join(" -> ")
+        )
+        .into());
+    }
+    if entries.iter().any(|entry| {
+        !entry.conditions.is_empty()
+            || !entry.response_conditions.is_empty()
+            || entry
+                .branch_chains
+                .as_ref()
+                .is_some_and(|branches| !branches.is_empty())
+            || entry.failure_mode != FailureMode::Closed
+    }) {
+        return Err(format!(
+            "listener '{listener_name}': semantic_route requires unconditional, fail-closed filters without branches or response conditions"
+        )
+        .into());
+    }
+
+    let model_header = entries
+        .iter()
+        .find(|entry| entry.filter_type == "model_to_header")
+        .and_then(|entry| config_string(entry, "header"))
+        .unwrap_or_else(|| "X-Model".to_owned());
+    let route_header = entries
+        .iter()
+        .find(|entry| entry.filter_type == "intelligent_route")
+        .and_then(|entry| config_string(entry, "model_header"))
+        .unwrap_or_else(|| "X-Model".to_owned());
+    let semantic_header = entries
+        .iter()
+        .find(|entry| entry.filter_type == "semantic_route")
+        .and_then(|entry| config_string(entry, "model_header"))
+        .unwrap_or_else(|| "X-Model".to_owned());
+    if !model_header.eq_ignore_ascii_case(&route_header) || !semantic_header.eq_ignore_ascii_case(&model_header) {
+        return Err(format!(
+            "listener '{listener_name}': model_to_header, semantic_route, and intelligent_route must use the same model header"
+        )
+        .into());
+    }
+
+    let route_config = entries
+        .iter()
+        .find(|entry| entry.filter_type == "intelligent_route")
+        .and_then(|entry| entry.config.as_mapping())
+        .ok_or_else(|| format!("listener '{listener_name}': intelligent_route configuration must be a mapping"))?;
+    for unsupported in ["overlay_file", "reload", "session_affinity", "provider_hop_clusters"] {
+        if route_config.contains_key(&serde_yaml::Value::String(unsupported.to_owned())) {
+            return Err(format!(
+                "listener '{listener_name}': semantic_route does not support intelligent_route.{unsupported}"
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "semantic-route")]
+fn config_string(entry: &FilterEntry, field: &str) -> Option<String> {
+    entry
+        .config
+        .as_mapping()?
+        .get(&serde_yaml::Value::String(field.to_owned()))?
+        .as_str()
+        .map(str::to_owned)
+}
+
 /// Run pipeline ordering validation; either fail or warn depending
 /// on insecure option flags.
 #[expect(
@@ -916,6 +1012,104 @@ mod tests {
     use praxis_filter::FilterRegistry;
 
     use super::*;
+
+    #[cfg(feature = "semantic-route")]
+    #[test]
+    fn semantic_route_accepts_only_the_inspected_native_chain() {
+        let entries: Vec<FilterEntry> = serde_yaml::from_str(
+            "
+- filter: basic_auth
+  credentials:
+    - username: test
+      password: synthetic-test-only
+- filter: model_to_header
+  header: X-Model
+- filter: semantic_route
+  alias: auto
+- filter: intelligent_route
+  model_header: x-model
+  candidates:
+    - kind: inference_model
+      name: model-a
+      site: local
+      cluster: backend-a
+- filter: semantic_route_commit
+- filter: load_balancer
+  clusters:
+    - name: backend-a
+",
+        )
+        .unwrap();
+        validate_semantic_route_chain(&entries, "test-listener").unwrap();
+
+        let extra_consumer: Vec<FilterEntry> = serde_yaml::from_str(
+            "
+- filter: basic_auth
+- filter: model_to_header
+- filter: semantic_route
+- filter: intelligent_route
+- filter: load_balancer
+- filter: token_usage_metrics
+",
+        )
+        .unwrap();
+        let error = validate_semantic_route_chain(&extra_consumer, "test-listener").unwrap_err();
+        assert!(
+            error.to_string().contains("supports only the unconditional chain"),
+            "{error}"
+        );
+
+        let session_affinity: Vec<FilterEntry> = serde_yaml::from_str(
+            "
+- filter: basic_auth
+- filter: model_to_header
+- filter: semantic_route
+- filter: intelligent_route
+  session_affinity:
+    enabled: true
+    store: local
+    header: x-session-id
+- filter: semantic_route_commit
+- filter: load_balancer
+",
+        )
+        .unwrap();
+        let error = validate_semantic_route_chain(&session_affinity, "test-listener").unwrap_err();
+        assert!(error.to_string().contains("session_affinity"), "{error}");
+
+        let mismatched_headers: Vec<FilterEntry> = serde_yaml::from_str(
+            "
+- filter: basic_auth
+- filter: model_to_header
+  header: X-AI-Model
+- filter: semantic_route
+- filter: intelligent_route
+  model_header: X-Model
+- filter: semantic_route_commit
+- filter: load_balancer
+",
+        )
+        .unwrap();
+        let error = validate_semantic_route_chain(&mismatched_headers, "test-listener").unwrap_err();
+        assert!(error.to_string().contains("same model header"), "{error}");
+
+        let semantic_header_mismatch: Vec<FilterEntry> = serde_yaml::from_str(
+            "
+- filter: basic_auth
+- filter: model_to_header
+  header: X-Model
+- filter: semantic_route
+  model_header: X-AI-Model
+- filter: intelligent_route
+  model_header: X-Model
+- filter: semantic_route_commit
+- filter: load_balancer
+",
+        )
+        .unwrap();
+        let error = validate_semantic_route_chain(&semantic_header_mismatch, "test-listener").unwrap_err();
+        assert!(error.to_string().contains("same model header"), "{error}");
+    }
 
     #[cfg(feature = "token-rate-limit-filter")]
     #[test]

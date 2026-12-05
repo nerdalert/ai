@@ -1892,6 +1892,7 @@ const DOC_CATEGORY_OVERRIDES: &[(&str, &str)] = &[
     ("anthropic_web_search", "agents"),
     ("callout_credentials", "providers"),
     ("credential_inject", "providers"),
+    ("semantic_route", "routing"),
     ("openai_agentic_loop", "agents"),
     ("openai_conversations", "agents"),
     ("openai_doc_extract", "agents"),

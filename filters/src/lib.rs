@@ -29,6 +29,10 @@ mod opentelemetry;
 pub mod prompt_enrich;
 mod register;
 pub mod routing;
+#[cfg(feature = "semantic-route")]
+mod semantic_route;
+#[cfg(feature = "semantic-route")]
+mod semantic_route_commit;
 #[cfg(feature = "store")]
 mod store_readiness;
 mod time_to_first_token;
@@ -57,6 +61,10 @@ pub use metering::ExternalMeteringFilter;
 pub use prompt_enrich::PromptEnrichFilter;
 pub use register::{build_ai_registry, install_pipeline_extensions, register_ai_filters};
 pub use routing::{CredentialInjectFilter, IntelligentRouteFilter, ProviderRouteFilter};
+#[cfg(feature = "semantic-route")]
+pub use semantic_route::SemanticRouteFilter;
+#[cfg(feature = "semantic-route")]
+pub use semantic_route_commit::SemanticRouteCommitFilter;
 #[cfg(feature = "store")]
 pub use store_readiness::{FILTER_NAME as STORE_READINESS_GATE_FILTER_NAME, StoreReadinessGateFilter};
 pub use time_to_first_token::TimeToFirstTokenFilter;
@@ -123,6 +131,7 @@ pub(crate) mod test_utils {
             branch_iterations: std::collections::HashMap::new(),
             grpc_completion: None,
             client_addr: None,
+            client_socket_addr: None,
             cluster: None,
             current_filter_id: None,
             downstream_tls: false,
@@ -143,6 +152,7 @@ pub(crate) mod test_utils {
             health_registry: None,
             id_generator: &TEST_ID_GENERATOR,
             kv_stores: None,
+            local_socket_addr: None,
             session_stores: None,
             metrics_route: None,
             peer_identity: None,

@@ -1210,6 +1210,17 @@ fn extract_mcp_lookup(ctx: &HttpFilterContext<'_>, method: &str) -> Lookup {
 
 /// Extract an inference model lookup from the promoted model header.
 fn extract_model_lookup(ctx: &HttpFilterContext<'_>, model_header: &HeaderName) -> Lookup {
+    #[cfg(feature = "semantic-route")]
+    if let Some(model) = ctx.extensions.get::<crate::semantic_route::EffectiveModel>() {
+        if model.logical_model.trim().is_empty() || model.logical_model.len() > MAX_HEADER_VALUE_LEN {
+            tracing::debug!("intelligent_route: typed effective model is blank or oversized; rejecting");
+            return Lookup::Invalid;
+        }
+        return Lookup::Route {
+            kind: CapabilityKind::InferenceModel,
+            name: model.logical_model.clone(),
+        };
+    }
     let Some(value) = ctx.request.headers.get(model_header) else {
         tracing::debug!("intelligent_route: no model header; skipping");
         return Lookup::Skip;
@@ -1521,6 +1532,26 @@ mod tests {
     use praxis_ai_apis::hash::{Sha256, hex};
 
     use super::*;
+
+    #[cfg(feature = "semantic-route")]
+    #[test]
+    fn typed_effective_model_overrides_a_spoofed_model_header() {
+        let mut request = crate::test_utils::make_request(Method::POST, "/v1/chat/completions");
+        request.headers.insert(
+            HeaderName::from_static("x-model"),
+            HeaderValue::from_static("forged-model"),
+        );
+        let mut context = crate::test_utils::make_filter_context(&request);
+        context.extensions.insert(crate::semantic_route::EffectiveModel {
+            logical_model: "trusted-model".to_owned(),
+            semantic: true,
+            requested_model: "auto".to_owned(),
+        });
+        assert!(matches!(
+            extract_model_lookup(&context, &HeaderName::from_static("x-model")),
+            Lookup::Route { kind: CapabilityKind::InferenceModel, ref name } if name == "trusted-model"
+        ));
+    }
 
     fn versioned_envelope(candidates: &serde_json::Value) -> String {
         let overlay = serde_json::json!({

@@ -57,6 +57,7 @@ Promote model names and select upstream clusters or provider-local backends.
 | [`model_to_header`](routing/model_to_header.md) | Promotes the JSON `"model"` field from the request body to a request header. |
 | [`model_to_provider`](routing/model_to_provider.md) | Maps stable client-facing model IDs to existing upstream clusters and provider-specific target models. |
 | [`provider_route`](routing/provider_route.md) | Exact provider-local mapping from an authenticated intelligent routing selection to a private backend cluster. |
+| [`semantic_route`](routing/semantic_route.md) | Praxis-native adapter for the standalone semantic decision service. |
 
 ## Guardrails, limits, and metering
 
@@ -116,4 +117,5 @@ Classify operations, call external services, change prompts, and establish state
 | [`http_callout`](core/http_callout.md) | Calls an external HTTP service during request processing and feeds its response into branch-chain evaluation. |
 | [`project_state_owner_headers`](core/project_state_owner_headers.md) | Projects a normalized [`StateOwner`] into destination-specific HTTP headers. |
 | [`prompt_enrich`](core/prompt_enrich.md) | Injects statically configured messages into the `messages` array of OpenAI-compatible chat completion request bodies. |
+| [`semantic_route_commit`](core/semantic_route_commit.md) | Rewrite the model after `intelligent_route` and the load balancer have selected the request's upstream. This is supported only by the validated stateless Chat Completions chain, which has no later model-dependent body consumers; core retains this adapted body for request retries. |
 | [`state_owner`](core/state_owner.md) | Establishes a normalized [`StateOwner`] from trusted identity sources. |

@@ -1,0 +1,99 @@
+# Semantic route filter test fixture
+#
+# Runs the experimental native Chat Completions semantic route against a
+# synthetic classifier and two local backends. The static Basic Auth
+# credential and model policy are test fixtures; configure a real identity and
+# authorization integration before using this filter outside a lab.
+#
+# Usage:
+#   SEMANTIC_ROUTER_TEST_TOKEN=synthetic-semantic-service-token-123456 cargo run -p praxis-ai-proxy --features semantic-route,basic-auth-filter -- -c examples/configs/semantic-route-test.yaml
+
+listeners:
+  - name: semantic-route-test
+    address: "127.0.0.1:18080"
+    filter_chains: [semantic-route]
+
+clusters:
+  - name: decision-service
+    endpoints: ["127.0.0.1:19787"]
+  - name: model-small
+    endpoints: ["127.0.0.1:19790"]
+  - name: model-large
+    endpoints: ["127.0.0.1:19791"]
+
+filter_chains:
+  - name: semantic-route
+    filters:
+      - filter: basic_auth
+        realm: "semantic-route-test-only"
+        strip_authorization: true
+        credentials:
+          - username: test-user
+            password: synthetic-test-only
+          - username: context-user
+            password: synthetic-test-only
+          - username: private-user
+            password: synthetic-test-only
+          - username: empty-user
+            password: synthetic-test-only
+
+      - filter: model_to_header
+        header: X-Model
+
+      - filter: semantic_route
+        alias: auto
+        model_header: X-Model
+        profile: auto
+        catalog_revision: semantic-route-test-catalog-v1
+        bundle_revision: semantic-route-test-bundle-v1
+        bundle_digest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        preference: balanced
+        classifier_cluster: decision-service
+        token_env: SEMANTIC_ROUTER_TEST_TOKEN
+        timeout_ms: 500
+        profile_models: [model-small, model-large]
+        model_capabilities:
+          model-small:
+            modalities: [text]
+            tools: null
+            structured_output: null
+            context_window_tokens: 128
+          model-large:
+            modalities: [text]
+            tools: true
+            structured_output: true
+            context_window_tokens: 512
+        authorized_models:
+          test-user: [model-small, model-large]
+          context-user: [model-small, model-large]
+        disclosure_subjects: [test-user, context-user]
+        fallback_model: model-small
+
+      - filter: intelligent_route
+        local_site: local-test
+        model_header: X-Model
+        candidates:
+          - kind: inference_model
+            name: model-small
+            site: local-test
+            cluster: model-small
+            fresh: true
+          - kind: inference_model
+            name: model-large
+            site: local-test
+            cluster: model-large
+            fresh: true
+
+      - filter: semantic_route_commit
+
+      - filter: load_balancer
+        clusters:
+          - name: model-small
+          - name: model-large
+
+admin: {}
+shutdown_timeout_secs: 5
+
+insecure_options:
+  allow_private_endpoints: true
+  allow_private_upstreams: true

@@ -77,6 +77,9 @@ token-quota-filter = ["praxis-ai-filters/token-quota-filter", "experimental"]
 token-ceiling-filter = ["praxis-ai-filters/token-ceiling-filter", "experimental"]
 # Experimental: the inflight_tracker filter (see praxis-ai-filters).
 inflight-tracker-filter = ["praxis-ai-filters/inflight-tracker-filter", "experimental"]
+# Experimental remote semantic model selection for stateless native Chat
+# Completions. ML inference stays in the standalone service.
+semantic-route = ["praxis-ai-filters/semantic-route", "experimental"]
 # Marker feature activated transitively by any experimental feature.
 experimental = ["praxis-ai-filters/experimental"]
 opentelemetry = ["praxis-ai-filters/opentelemetry"]
