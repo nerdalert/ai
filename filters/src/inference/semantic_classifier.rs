@@ -276,7 +276,7 @@ async fn admit_and_tokenize(
     let permit = Arc::clone(&client.slots)
         .try_acquire_owned()
         .map_err(|_error| ClassifierFailure::Overloaded)?;
-    check_deadline(deadline)?;
+    check_deadline(deadline).map_err(|_error| ClassifierFailure::Preflight(PreflightFailure::DeadlineExceeded))?;
 
     let cancellation = Arc::new(AtomicBool::new(false));
     let mut cancel_guard = CancelTokenizerOnDrop {
@@ -307,14 +307,14 @@ async fn admit_and_tokenize(
         (permit, Some(input_token_count(&tokenizer, &context_for_tokenizer)))
     });
     let (permit, token_count) = match tokio::time::timeout_at(deadline, tokenization).await {
-        Err(_) => return Err(ClassifierFailure::Timeout),
+        Err(_) => return Err(ClassifierFailure::Preflight(PreflightFailure::DeadlineExceeded)),
         Ok(Err(_)) => return Err(ClassifierFailure::Preflight(PreflightFailure::InvalidTokenizer)),
         Ok(Ok(result)) => result,
     };
     cancel_guard.disarm();
     let Some(token_count) = token_count else {
         drop(permit);
-        return Err(ClassifierFailure::Timeout);
+        return Err(ClassifierFailure::Preflight(PreflightFailure::DeadlineExceeded));
     };
     let token_count = token_count.map_err(ClassifierFailure::Preflight)?;
     if token_count > client.max_input_tokens {
@@ -886,7 +886,10 @@ mod tests {
         tokio::task::spawn_blocking(move || started_gate.started.wait())
             .await
             .unwrap();
-        assert_eq!(pending.await.unwrap().unwrap_err(), ClassifierFailure::Timeout);
+        assert_eq!(
+            pending.await.unwrap().unwrap_err(),
+            ClassifierFailure::Preflight(PreflightFailure::DeadlineExceeded)
+        );
         assert_eq!(
             expiry_client.classify("still-held", "history").await.unwrap_err(),
             ClassifierFailure::Overloaded,

@@ -171,8 +171,9 @@ remain separate qualification gates.
   zero classifier and backend calls.
 - Unsupported auto request or tokenizer-limit failure: 400/413 and zero backend
   calls. The client must supply one positive output limit within policy.
-- Gateway-local classifier timeout: 504 unless timeout fallback is enabled.
-  Only expiration of the gateway's local timer permits timeout fallback. A
+- History validation timeout: 504 with no classifier call or inference fallback.
+- Gateway-local classifier timeout after history validation: 504 unless timeout
+  fallback is enabled. A
   remote `CANCELLED` or `DEADLINE_EXCEEDED` is an unavailable service (503)
   and does not fall back, regardless of its message or observation time. Overload is 429. Invalid
   or mismatched evidence is 502. These failures do not fall back.

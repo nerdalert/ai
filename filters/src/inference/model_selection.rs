@@ -114,6 +114,8 @@ pub enum PreflightFailure {
     TooManyTokens,
     /// The tokenizer could not encode the complete history.
     InvalidTokenizer,
+    /// The deadline expired before history validation completed.
+    DeadlineExceeded,
 }
 
 #[derive(Debug)]
@@ -1386,6 +1388,9 @@ fn classifier_failure_rejection(failure: ClassifierFailure) -> Rejection {
         ),
         ClassifierFailure::Preflight(PreflightFailure::InvalidTokenizer) | ClassifierFailure::Unavailable => {
             error(503, "semantic_unavailable", "Semantic model selection is unavailable.")
+        },
+        ClassifierFailure::Preflight(PreflightFailure::DeadlineExceeded) => {
+            error(504, "history_validation_timeout", "History validation timed out.")
         },
         ClassifierFailure::Timeout => error(504, "classifier_timeout", "Semantic model selection timed out."),
         ClassifierFailure::Overloaded => error(429, "classifier_overloaded", "Semantic model selection is busy."),

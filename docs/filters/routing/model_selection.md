@@ -38,7 +38,7 @@ Unlike `model_to_header` (permissive field promotion) and `model_rewrite` (stati
 | `semantic.label_to_model` | object<string, string> | no | Static pilot mapping from classifier complexity labels to logical models. |
 | `semantic.fallback_model` | string | no | Optional model used only for an explicitly enabled fallback outcome. |
 | `semantic.fallback_on_abstain` | bool | no | Permit fallback after explicit abstention or a ranking below the score or margin threshold. |
-| `semantic.fallback_on_timeout` | bool | no | Permit fallback only after the gateway's local classifier deadline expires. Remote `CANCELLED` or `DEADLINE_EXCEEDED` before that deadline is unavailable. |
+| `semantic.fallback_on_timeout` | bool | no | Permit fallback on the gateway's local deadline after history validation succeeds. Remote `CANCELLED` or `DEADLINE_EXCEEDED` before that deadline is unavailable. |
 | `semantic.min_score` | number | no | Minimum cosine score. This is a routing policy threshold, not confidence. |
 | `semantic.min_margin` | number | no | Minimum cosine difference between the first two labels. |
 | `semantic.max_output_tokens` | integer | yes | Largest output limit the statically configured pilot destinations accept. |

@@ -753,6 +753,21 @@ async fn only_configured_abstention_and_timeout_fallbacks_may_dispatch() {
     };
     assert_eq!(rejection.status, 429);
     assert!(context.filter_metadata.get(EFFECTIVE_MODEL).is_none());
+
+    let selector = Arc::new(Selector::new(MockResult::Failure(ClassifierFailure::Preflight(
+        PreflightFailure::DeadlineExceeded,
+    ))));
+    let filter = build_filter(&config, Arc::clone(&selector));
+    let body = auto_body();
+    let request = make_authenticated_request("alice");
+    let mut context = make_filter_context(&request);
+    context.buffered_request_body = Some(body);
+    assert!(matches!(authenticate(&mut context).await, FilterAction::Continue));
+    let FilterAction::Reject(rejection) = filter.on_request(&mut context).await.unwrap() else {
+        panic!("history validation timeout unexpectedly used fallback")
+    };
+    assert_eq!(rejection.status, 504);
+    assert!(context.filter_metadata.get(EFFECTIVE_MODEL).is_none());
 }
 
 #[tokio::test]
