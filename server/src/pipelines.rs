@@ -4,7 +4,7 @@
 //! Filter pipeline resolution for server listeners.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -224,6 +224,7 @@ fn build_listener_pipelines(
         let request_body_limit = config.body_limits.max_request_bytes;
         #[cfg(feature = "token-rate-limit-filter")]
         validate_shared_token_quota_pipeline(&entries, &chains, &listener.name)?;
+        validate_auto_model_selection_pipeline(listener, &entries, &chains)?;
         let mut pipeline = FilterPipeline::build_with_chains(
             &mut entries,
             &registry,
@@ -357,6 +358,200 @@ fn branch_contains(
             })
         })
     })
+}
+
+/// Keep the experimental remote-classifier path on the one lifecycle the
+/// gateway currently proves: authentication, model selection, typed routing,
+/// then a selected-upstream body commit. Model-aware policy or a preselected
+/// cluster cannot be inserted around that sequence until its consumers share
+/// the same typed effective-model contract.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the pilot startup gate is one auditable listener and filter-chain contract"
+)]
+fn validate_auto_model_selection_pipeline(
+    listener: &Listener,
+    entries: &[FilterEntry],
+    chains: &HashMap<&str, &[FilterEntry]>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    const REQUIRED: [&str; 4] = ["basic_auth", "model_selection", "intelligent_route", "load_balancer"];
+
+    let listener_name = listener.name.as_str();
+    let is_auto = |entry: &FilterEntry| {
+        entry.filter_type == "model_selection"
+            && filter_config_value(entry, "mode").and_then(serde_yaml::Value::as_str) == Some("auto_route")
+    };
+    if branch_contains(entries, chains, &mut HashSet::new(), &is_auto) {
+        return Err(format!(
+            "listener '{listener_name}': auto-route model_selection must be top-level, not branch-conditional"
+        )
+        .into());
+    }
+    let auto_indices = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| is_auto(entry).then_some(index))
+        .collect::<Vec<_>>();
+    if listener.automatic_model_selection && auto_indices.is_empty() {
+        return Err(format!(
+            "listener '{listener_name}': automatic_model_selection requires a top-level model_selection filter with mode: auto_route"
+        )
+        .into());
+    }
+    if !listener.automatic_model_selection && !auto_indices.is_empty() {
+        return Err(format!(
+            "listener '{listener_name}': model_selection mode: auto_route requires listener automatic_model_selection: true"
+        )
+        .into());
+    }
+    if auto_indices.is_empty() {
+        return Ok(());
+    }
+    if entries.len() != REQUIRED.len()
+        || entries
+            .iter()
+            .zip(REQUIRED)
+            .any(|(entry, expected)| entry.filter_type != expected)
+        || auto_indices != [1]
+    {
+        return Err(format!(
+            "listener '{listener_name}': auto-route model_selection requires exactly basic_auth -> model_selection -> intelligent_route -> load_balancer"
+        )
+        .into());
+    }
+    if entries.iter().any(|entry| {
+        !entry.conditions.is_empty()
+            || !entry.response_conditions.is_empty()
+            || entry.branch_chains.is_some()
+            || entry.failure_mode != FailureMode::Closed
+    }) {
+        return Err(format!(
+            "listener '{listener_name}': auto-route model selection requires unconditional, fail-closed filters without branches"
+        )
+        .into());
+    }
+    let [basic_auth, selection, route, _load_balancer] = entries else {
+        return Err(format!(
+            "listener '{listener_name}': auto-route model_selection requires exactly basic_auth -> model_selection -> intelligent_route -> load_balancer"
+        )
+        .into());
+    };
+    if filter_config_value(basic_auth, "strip_authorization").and_then(serde_yaml::Value::as_bool) != Some(true) {
+        return Err(
+            format!("listener '{listener_name}': basic_auth must strip Authorization before model dispatch").into(),
+        );
+    }
+
+    let selection_header = filter_config_value(selection, "header")
+        .and_then(serde_yaml::Value::as_str)
+        .unwrap_or("X-Gateway-Model-Name");
+    if filter_config_value(route, "model_header").and_then(serde_yaml::Value::as_str) != Some(selection_header) {
+        return Err(format!(
+            "listener '{listener_name}': intelligent_route.model_header must match model_selection.header"
+        )
+        .into());
+    }
+    for field in [
+        "overlay_file",
+        "reload",
+        "session_affinity",
+        "provider_hop_clusters",
+        "expected_overlay_scope",
+    ] {
+        if filter_config_value(route, field).is_some_and(|value| !value.is_null()) {
+            return Err(format!(
+                "listener '{listener_name}': auto-route model selection does not support intelligent_route.{field}"
+            )
+            .into());
+        }
+    }
+    let local_site = filter_config_value(route, "local_site")
+        .and_then(serde_yaml::Value::as_str)
+        .filter(|site| !site.is_empty())
+        .ok_or_else(|| format!("listener '{listener_name}': static intelligent_route.local_site is required"))?;
+    let candidates = filter_config_value(route, "candidates")
+        .and_then(serde_yaml::Value::as_sequence)
+        .ok_or_else(|| format!("listener '{listener_name}': static intelligent_route.candidates are required"))?;
+    if candidates.is_empty() {
+        return Err(format!("listener '{listener_name}': static intelligent_route.candidates are empty").into());
+    }
+    let mut candidate_models = BTreeSet::new();
+    for (index, candidate) in candidates.iter().enumerate() {
+        let mapping = candidate.as_mapping().ok_or_else(|| {
+            format!("listener '{listener_name}': intelligent_route.candidates[{index}] must be a mapping")
+        })?;
+        let field = |name: &str| mapping.get(serde_yaml::Value::String(name.to_owned()));
+        if field("kind").and_then(serde_yaml::Value::as_str) != Some("inference_model") {
+            return Err(format!(
+                "listener '{listener_name}': auto-route model selection supports only native inference_model candidates"
+            )
+            .into());
+        }
+        let name = field("name")
+            .and_then(serde_yaml::Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .ok_or_else(|| {
+                format!("listener '{listener_name}': intelligent_route candidate {index} needs a model name")
+            })?;
+        if !candidate_models.insert(name) {
+            return Err(format!(
+                "listener '{listener_name}': auto-route requires exactly one static native destination per logical model; candidate '{name}' is ambiguous"
+            )
+            .into());
+        }
+        if field("site").and_then(serde_yaml::Value::as_str) != Some(local_site) {
+            return Err(format!(
+                "listener '{listener_name}': auto-route candidate '{name}' must use intelligent_route.local_site '{local_site}'"
+            )
+            .into());
+        }
+        if field("cluster")
+            .and_then(serde_yaml::Value::as_str)
+            .is_none_or(str::is_empty)
+        {
+            return Err(
+                format!("listener '{listener_name}': auto-route candidate '{name}' needs a static cluster").into(),
+            );
+        }
+        if field("credential").is_some_and(|credential| !credential.is_null()) {
+            return Err(format!(
+                "listener '{listener_name}': auto-route native candidates cannot configure provider credentials"
+            )
+            .into());
+        }
+    }
+    let semantic = filter_config_value(selection, "semantic")
+        .and_then(serde_yaml::Value::as_mapping)
+        .ok_or_else(|| format!("listener '{listener_name}': model_selection.semantic policy is required"))?;
+    let label_models = semantic
+        .get(serde_yaml::Value::String("label_to_model".to_owned()))
+        .and_then(serde_yaml::Value::as_mapping)
+        .ok_or_else(|| format!("listener '{listener_name}': semantic.label_to_model is required"))?;
+    let mapped_models = label_models
+        .values()
+        .filter_map(serde_yaml::Value::as_str)
+        .collect::<BTreeSet<_>>();
+    let fallback = semantic
+        .get(serde_yaml::Value::String("fallback_model".to_owned()))
+        .and_then(serde_yaml::Value::as_str);
+    if mapped_models.is_empty()
+        || mapped_models.iter().any(|model| !candidate_models.contains(model))
+        || fallback.is_some_and(|model| !candidate_models.contains(model))
+    {
+        return Err(format!(
+            "listener '{listener_name}': every semantic model and fallback must have a static inference_model candidate"
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// Read one filter-specific field from the flattened YAML configuration.
+fn filter_config_value<'a>(entry: &'a FilterEntry, field: &str) -> Option<&'a serde_yaml::Value> {
+    entry
+        .config
+        .as_mapping()
+        .and_then(|mapping| mapping.get(serde_yaml::Value::String(field.to_owned())))
 }
 
 /// Return every index for one filter type in an expanded listener chain.
@@ -916,6 +1111,193 @@ mod tests {
     use praxis_filter::FilterRegistry;
 
     use super::*;
+
+    fn auto_chain_with_candidates(base: &[FilterEntry], candidates_yaml: &str) -> Vec<FilterEntry> {
+        let mut entries = base.to_vec();
+        let candidates = serde_yaml::from_str(candidates_yaml).unwrap();
+        entries[2]
+            .config
+            .as_mapping_mut()
+            .unwrap()
+            .insert(serde_yaml::Value::String("candidates".to_owned()), candidates);
+        entries
+    }
+
+    #[test]
+    fn auto_model_selection_requires_the_authenticated_static_route_chain() {
+        let pilot: Listener =
+            serde_yaml::from_str("name: semantic-pilot\naddress: '127.0.0.1:8081'\nautomatic_model_selection: true")
+                .unwrap();
+        let valid: Vec<FilterEntry> = serde_yaml::from_str(
+            "\
+- filter: basic_auth
+  strip_authorization: true
+- filter: model_selection
+  mode: auto_route
+  header: X-Gateway-Model-Name
+  semantic:
+    label_to_model:
+      SIMPLE: small
+      MEDIUM: small
+      COMPLEX: large
+      REASONING: large
+- filter: intelligent_route
+  local_site: site-a
+  model_header: X-Gateway-Model-Name
+  candidates:
+    - kind: inference_model
+      name: small
+      site: site-a
+      cluster: small-cluster
+      fresh: true
+    - kind: inference_model
+      name: large
+      site: site-a
+      cluster: large-cluster
+      fresh: true
+- filter: load_balancer
+  clusters:
+    - name: small-cluster
+      endpoints: [\"127.0.0.1:18111\"]
+    - name: large-cluster
+      endpoints: [\"127.0.0.1:18112\"]
+",
+        )
+        .unwrap();
+        validate_auto_model_selection_pipeline(&pilot, &valid, &HashMap::new()).unwrap();
+
+        let mut not_opted_in = pilot.clone();
+        not_opted_in.automatic_model_selection = false;
+        let error = validate_auto_model_selection_pipeline(&not_opted_in, &valid, &HashMap::new()).unwrap_err();
+        assert!(error.to_string().contains("automatic_model_selection: true"), "{error}");
+
+        let explicit_chain: Vec<FilterEntry> =
+            serde_yaml::from_str("- filter: model_to_header\n  header: X-Gateway-Model-Name").unwrap();
+        let error = validate_auto_model_selection_pipeline(&pilot, &explicit_chain, &HashMap::new()).unwrap_err();
+        assert!(
+            error.to_string().contains("requires a top-level model_selection"),
+            "{error}"
+        );
+
+        let mut misordered = valid.clone();
+        misordered.swap(0, 1);
+        let error = validate_auto_model_selection_pipeline(&pilot, &misordered, &HashMap::new()).unwrap_err();
+        assert!(error.to_string().contains("basic_auth -> model_selection"), "{error}");
+
+        let missing_large_candidate: Vec<FilterEntry> = serde_yaml::from_str(
+            "\
+- filter: basic_auth
+  strip_authorization: true
+- filter: model_selection
+  mode: auto_route
+  semantic:
+    label_to_model:
+      SIMPLE: small
+      MEDIUM: small
+      COMPLEX: large
+      REASONING: large
+- filter: intelligent_route
+  local_site: site-a
+  model_header: X-Gateway-Model-Name
+  candidates:
+    - kind: inference_model
+      name: small
+      site: site-a
+      cluster: small-cluster
+      fresh: true
+- filter: load_balancer
+  clusters:
+    - name: small-cluster
+      endpoints: [\"127.0.0.1:18111\"]
+",
+        )
+        .unwrap();
+        let error =
+            validate_auto_model_selection_pipeline(&pilot, &missing_large_candidate, &HashMap::new()).unwrap_err();
+        assert!(error.to_string().contains("every semantic model"), "{error}");
+
+        let ambiguous = auto_chain_with_candidates(
+            &valid,
+            "\
+- kind: inference_model
+  name: small
+  site: site-a
+  cluster: small-cluster
+- kind: inference_model
+  name: small
+  site: site-a
+  cluster: small-backup
+- kind: inference_model
+  name: large
+  site: site-a
+  cluster: large-cluster
+",
+        );
+        let error = validate_auto_model_selection_pipeline(&pilot, &ambiguous, &HashMap::new()).unwrap_err();
+        assert!(
+            error.to_string().contains("exactly one static native destination"),
+            "{error}"
+        );
+
+        let remote_site = auto_chain_with_candidates(
+            &valid,
+            "\
+- kind: inference_model
+  name: small
+  site: site-b
+  cluster: small-cluster
+- kind: inference_model
+  name: large
+  site: site-a
+  cluster: large-cluster
+",
+        );
+        let error = validate_auto_model_selection_pipeline(&pilot, &remote_site, &HashMap::new()).unwrap_err();
+        assert!(
+            error.to_string().contains("must use intelligent_route.local_site"),
+            "{error}"
+        );
+
+        let non_native = auto_chain_with_candidates(
+            &valid,
+            "\
+- kind: mcp_tool
+  name: small
+  site: site-a
+  cluster: small-cluster
+- kind: inference_model
+  name: large
+  site: site-a
+  cluster: large-cluster
+",
+        );
+        let error = validate_auto_model_selection_pipeline(&pilot, &non_native, &HashMap::new()).unwrap_err();
+        assert!(
+            error.to_string().contains("only native inference_model candidates"),
+            "{error}"
+        );
+
+        let credentialed = auto_chain_with_candidates(
+            &valid,
+            "\
+- kind: inference_model
+  name: small
+  site: site-a
+  cluster: small-cluster
+  credential:
+    strategy: apikey
+- kind: inference_model
+  name: large
+  site: site-a
+  cluster: large-cluster
+",
+        );
+        let error = validate_auto_model_selection_pipeline(&pilot, &credentialed, &HashMap::new()).unwrap_err();
+        assert!(
+            error.to_string().contains("cannot configure provider credentials"),
+            "{error}"
+        );
+    }
 
     #[cfg(feature = "token-rate-limit-filter")]
     #[test]

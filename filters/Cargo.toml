@@ -96,6 +96,9 @@ token-ceiling-filter = ["experimental", "dep:tiktoken-rs"]
 # backing store is still an open question, so the filter itself stays gated
 # until both land. Activates the `experimental` marker.
 inflight-tracker-filter = ["experimental"]
+# Experimental authenticated model selection using the pinned llm-d classifier.
+# The classifier transport and tokenizer stay out of ordinary gateway builds.
+semantic-classifier = ["experimental", "dep:prost", "dep:sha2", "dep:tokenizers", "dep:tonic", "dep:tonic-prost", "praxis-filter/basic-auth-filter"]
 # Marker feature activated transitively by any experimental feature, mirroring
 # praxis core's server crate. Lets consumers gate on "anything experimental".
 experimental = ["praxis-ai-apis/experimental"]
@@ -130,11 +133,16 @@ ppe = { workspace = true, optional = true }
 praxis-tls = { workspace = true }
 redis = { workspace = true, optional = true }
 rand = { workspace = true }
+prost = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_json_canonicalizer = { workspace = true }
 serde_json_path = { workspace = true, optional = true }
 serde_yaml = { workspace = true }
+tokenizers = { workspace = true, optional = true }
+tonic = { workspace = true, optional = true, features = ["transport"] }
+tonic-prost = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 tiktoken-rs = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt", "sync", "time", "net"] }
@@ -154,5 +162,10 @@ rustls-pki-types = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tokio-rustls = { workspace = true }
+tokio-stream = { workspace = true }
 tracing-subscriber = { workspace = true }
 wiremock = { workspace = true }
+
+[build-dependencies]
+protox = { workspace = true }
+tonic-prost-build = { workspace = true }

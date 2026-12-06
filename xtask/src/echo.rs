@@ -84,6 +84,7 @@ fn echo_listener(address: &str) -> Listener {
         downstream_read_timeout_ms: None,
         forward_proxy: None,
         filter_chains: vec!["echo".into()],
+        automatic_model_selection: false,
         job_queue: None,
         max_connections: None,
         name: "echo".into(),

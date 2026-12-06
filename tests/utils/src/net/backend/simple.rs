@@ -826,6 +826,7 @@ fn build_config(address: &str, clusters: Vec<Cluster>, filters: Vec<FilterEntry>
         downstream_keepalive_timeout_ms: None,
         downstream_read_timeout_ms: None,
         filter_chains: vec!["backend".to_owned()],
+        automatic_model_selection: false,
         forward_proxy: None,
         job_queue: None,
         max_connections: None,

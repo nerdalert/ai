@@ -77,6 +77,9 @@ token-quota-filter = ["praxis-ai-filters/token-quota-filter", "experimental"]
 token-ceiling-filter = ["praxis-ai-filters/token-ceiling-filter", "experimental"]
 # Experimental: the inflight_tracker filter (see praxis-ai-filters).
 inflight-tracker-filter = ["praxis-ai-filters/inflight-tracker-filter", "experimental"]
+# Experimental request-local llm-d classifier transport for authenticated
+# native Chat Completions model selection.
+semantic-classifier = ["praxis-ai-filters/semantic-classifier", "experimental"]
 # Marker feature activated transitively by any experimental feature.
 experimental = ["praxis-ai-filters/experimental"]
 opentelemetry = ["praxis-ai-filters/opentelemetry"]

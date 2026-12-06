@@ -1,0 +1,50 @@
+# Explicit respect-client model routing
+#
+# This opt-in configuration validates and routes the supplied native Chat
+# Completions model but does not load or call a semantic classifier.
+# model_selection reads the complete request body, so the ordinary
+# model-selection.yaml example remains the default path when this validation
+# and buffering behavior is not wanted.
+#
+# Run with small and reasoning-large OpenAI-compatible backends on 3000/3001.
+
+listeners:
+  - name: respect-client-gateway
+    address: "127.0.0.1:8082"
+    filter_chains: [respect-client]
+
+clusters:
+  - name: small
+    endpoints: ["127.0.0.1:3000"]
+  - name: reasoning-large
+    endpoints: ["127.0.0.1:3001"]
+
+filter_chains:
+  - name: respect-client
+    filters:
+      - filter: model_selection
+        mode: respect_client
+        header: X-Gateway-Model-Name
+
+      - filter: intelligent_route
+        local_site: semantic-site
+        model_header: X-Gateway-Model-Name
+        candidates:
+          - kind: inference_model
+            name: small
+            site: semantic-site
+            cluster: small
+            fresh: true
+          - kind: inference_model
+            name: reasoning-large
+            site: semantic-site
+            cluster: reasoning-large
+            fresh: true
+
+      - filter: load_balancer
+        clusters:
+          - name: small
+          - name: reasoning-large
+
+insecure_options:
+  allow_private_endpoints: true

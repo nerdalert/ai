@@ -40,6 +40,8 @@ COPY apis/Cargo.toml ./apis/Cargo.toml
 COPY apis/benches ./apis/benches
 COPY apis/tests/s3_file_store.rs ./apis/tests/s3_file_store.rs
 COPY filters/Cargo.toml ./filters/Cargo.toml
+COPY filters/build.rs ./filters/build.rs
+COPY filters/proto ./filters/proto
 COPY server/Cargo.toml ./server/Cargo.toml
 COPY server/build_support/Cargo.toml ./server/build_support/Cargo.toml
 

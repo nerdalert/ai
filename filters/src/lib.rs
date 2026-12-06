@@ -50,8 +50,8 @@ pub use gcp::GcpAdcFilter;
 pub use guardrails::AiGuardrailsFilter;
 pub use identity_guard::IdentityHeaderGuardFilter;
 pub use inference::{
-    LlmisvcModelProviderResolverFilter, ModelSelectionFilter, ModelToHeaderFilter, ModelToProviderFilter,
-    SemanticModelSelector,
+    ClassifierFailure, EFFECTIVE_MODEL, EvidenceOutcome, LlmisvcModelProviderResolverFilter, ModelSelectionFilter,
+    ModelToHeaderFilter, ModelToProviderFilter, PreflightFailure, RankedLabel, SemanticEvidence, SemanticModelSelector,
 };
 pub use inflight::InFlightRegistry;
 #[cfg(feature = "inflight-tracker-filter")]
@@ -126,6 +126,7 @@ pub(crate) mod test_utils {
             branch_iterations: std::collections::HashMap::new(),
             grpc_completion: None,
             client_addr: None,
+            client_socket_addr: None,
             cluster: None,
             current_filter_id: None,
             downstream_tls: false,
@@ -145,6 +146,7 @@ pub(crate) mod test_utils {
             filter_state: std::collections::HashMap::new(),
             health_registry: None,
             id_generator: &TEST_ID_GENERATOR,
+            local_socket_addr: None,
             kv_stores: None,
             session_stores: None,
             metrics_route: None,

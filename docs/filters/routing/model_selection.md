@@ -3,13 +3,13 @@
 
 # `model_selection`
 
-Enforces client-model intent before model-aware policy and pool routing.
+Applies explicit-model or experimental automatic routing intent.
 
 ## Configuration Notes
 
-Use on an incoming JSON inference chain, before API validation requiring a model, aliases/defaults, authorization/quota, guardrails, and routing. Body hooks must run in the main chain, not a conditional branch subchain. Pipeline body limits bound inspection; response bodies (including SSE) are untouched. The configured model header on responses exposes the effective public model. Only `POST /v1/chat/completions` is supported initially. All other operations bypass selection; additional protocols need their own agreed semantic contract.
+`respect_client` requires a nonempty, header-safe model, preserves body bytes, and never classifies. It still requests a complete request-body buffer, so omit this filter from an ordinary listener that must keep its existing request path. The fail-closed model router validates catalog membership. `auto_route` is enabled only when the listener also sets `automatic_model_selection: true`; it accepts only `POST /v1/chat/completions` and requires authentication, disclosure permission, eligible models, and a configured evidence source. A valid supplied model can be replaced by policy; a missing model is accepted, while malformed values and `model: auto` are rejected. The gateway maps validated evidence to a logical model; the evidence source never chooses a route or fallback.
 
-Respect mode requires a nonempty, header-safe model and preserves body bytes. The subsequent fail-closed model router owns catalog validation (unknown = 404). Auto mode allows an omitted model, removes any supplied model from selector input, and writes its selected model into both body and routing header. A configured selector is required for auto mode; absence returns 503.
+Auto-route requires a dedicated listener with `automatic_model_selection: true` and exactly `basic_auth -> model_selection -> intelligent_route -> load_balancer`, validated by the AI server. Body hooks must run in the main chain, not a conditional branch. The filter commits the selected body model only after the router selects the matching candidate. Response bodies, including SSE, are untouched. The configured response header exposes the effective public model.
 
 Unlike `model_to_header` (permissive field promotion) and `model_rewrite` (static aliases/defaults), this filter owns the decision to invoke semantic selection. Do not run another writer of the same routing header after it.
 
@@ -17,13 +17,37 @@ Unlike `model_to_header` (permissive field promotion) and `model_rewrite` (stati
 
 | Field | Type | Required | Description |
 |-------|------|---------|-------------|
-| `mode` | `respect_client` \| `auto_route` | no | `respect_client` (default) or `auto_route`. Set on the inference filter chain. |
+| `mode` | `respect_client` \| `auto_route` | no | `respect_client` (default) or `auto_route`. The AI server also requires `listeners[].automatic_model_selection: true` for any listener that uses `auto_route`. |
 | `header` | string | no | Trusted routing header. Defaults to `X-Gateway-Model-Name`. |
+| `semantic` | object | no | Optional authenticated classifier and model-policy configuration. |
+| `semantic.classifier` | object | no | Expected classifier identity and feature-specific transport settings. |
+| `semantic.classifier.endpoint` | string | yes | Internal gRPC endpoint approved by deployment policy. |
+| `semantic.classifier.timeout_ms` | integer | yes | Per-call timeout in milliseconds. |
+| `semantic.classifier.max_concurrent_requests` | integer | yes | Maximum concurrent classifier calls. |
+| `semantic.classifier.max_request_bytes` | integer | yes | Maximum encoded classifier request size in bytes. |
+| `semantic.classifier.max_response_bytes` | integer | yes | Maximum decoded classifier response size in bytes. |
+| `semantic.classifier.tokenizer_path` | string | yes | Local tokenizer artifact path. |
+| `semantic.classifier.tokenizer_sha256` | string | yes | Expected SHA-256 of the tokenizer file. |
+| `semantic.classifier.max_input_tokens` | integer | yes | Maximum number of tokenizer IDs accepted without truncation. |
+| `semantic.classifier.classifier_id` | string | yes | Expected classifier identity. |
+| `semantic.classifier.model_revision` | string | yes | Expected model artifact revision. |
+| `semantic.classifier.tokenizer_revision` | string | yes | Expected tokenizer artifact revision. |
+| `semantic.classifier.taxonomy_revision` | string | yes | Expected taxonomy revision. |
+| `semantic.disclosure_subjects` | BTreeSet | no | Subjects permitted to disclose every supported history role—system, developer, user, and assistant—to the configured classifier. |
+| `semantic.model_entitlements` | object<string, BTreeSet> | no | Per-subject logical model entitlement used as the hard eligible set. |
+| `semantic.label_to_model` | object<string, string> | no | Static pilot mapping from classifier complexity labels to logical models. |
+| `semantic.fallback_model` | string | no | Optional model used only for an explicitly enabled fallback outcome. |
+| `semantic.fallback_on_abstain` | bool | no | Permit fallback after explicit abstention or a ranking below the score or margin threshold. |
+| `semantic.fallback_on_timeout` | bool | no | Permit fallback only after the gateway's local classifier deadline expires. Remote `CANCELLED` or `DEADLINE_EXCEEDED` before that deadline is unavailable. |
+| `semantic.min_score` | number | no | Minimum cosine score. This is a routing policy threshold, not confidence. |
+| `semantic.min_margin` | number | no | Minimum cosine difference between the first two labels. |
+| `semantic.max_output_tokens` | integer | yes | Largest output limit the statically configured pilot destinations accept. |
 
 ## Example
 
 ```yaml
 filter: model_selection
-mode: respect_client # optional; auto_route requires a wired semantic selector
+mode: respect_client # optional; auto_route also requires the listener opt-in
 header: X-Gateway-Model-Name # optional; match the downstream model router
+# Build the server with --features semantic-classifier for the gRPC client.
 ```

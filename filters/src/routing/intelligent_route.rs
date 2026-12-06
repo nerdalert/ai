@@ -50,6 +50,7 @@ use super::{
     overlay::{self, ExpectedOverlayScope, OverlayReloadHandle, PickerPolicy, RouteSnapshot},
     picker,
 };
+use crate::inference::EffectiveModel;
 
 // -----------------------------------------------------------------------------
 // Constants
@@ -1210,6 +1211,17 @@ fn extract_mcp_lookup(ctx: &HttpFilterContext<'_>, method: &str) -> Lookup {
 
 /// Extract an inference model lookup from the promoted model header.
 fn extract_model_lookup(ctx: &HttpFilterContext<'_>, model_header: &HeaderName) -> Lookup {
+    if let Some(effective) = ctx.extensions.get::<EffectiveModel>() {
+        let model = effective.0.as_ref();
+        if model.trim().is_empty() || model.len() > MAX_HEADER_VALUE_LEN {
+            tracing::debug!("intelligent_route: typed effective model is blank or oversized; rejecting");
+            return Lookup::Invalid;
+        }
+        return Lookup::Route {
+            kind: CapabilityKind::InferenceModel,
+            name: model.to_owned(),
+        };
+    }
     let Some(value) = ctx.request.headers.get(model_header) else {
         tracing::debug!("intelligent_route: no model header; skipping");
         return Lookup::Skip;

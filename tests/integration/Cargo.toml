@@ -53,6 +53,8 @@ anthropic-mcp-connector-filter = ["praxis-ai-proxy/anthropic-mcp-connector-filte
 # Experimental: gates authenticated-subject token-rate-limit tests, which need
 # Praxis's released Basic Auth filter registered in the in-process registry.
 basic-auth-filter = ["praxis-ai-proxy/basic-auth-filter"]
+# Experimental native Chat Completions classifier integration tests.
+semantic-classifier = ["praxis-ai-proxy/semantic-classifier"]
 # Experimental: gates the token_rate_limit example tests, which need the
 # token_rate_limit filter registered in the in-process proxy registry.
 token-rate-limit-filter = ["praxis-ai-proxy/token-rate-limit-filter"]
@@ -74,6 +76,7 @@ base64 = { workspace = true }
 futures = { workspace = true }
 bytes = { workspace = true }
 http = { workspace = true }
+h2 = { workspace = true }
 jsonschema = { workspace = true }
 nix = { workspace = true }
 # Digest oracles run on the same system OpenSSL the proxy signs with, so the
@@ -99,3 +102,11 @@ tokio-tungstenite = { workspace = true }
 rustls = { workspace = true }
 rustls-pemfile = { workspace = true }
 tokio-rustls = { workspace = true }
+prost = { workspace = true }
+tonic = { workspace = true }
+tonic-prost = { workspace = true }
+tokio-stream = { workspace = true, features = ["net"] }
+
+[build-dependencies]
+protox = { workspace = true }
+tonic-prost-build = { workspace = true }

@@ -1,23 +1,27 @@
-# Client Model Intent: Respect Explicit Models Unless Administrators Opt In
+# Ordinary Explicit-Model Routing
+#
+# Keep the default listener on the existing model_to_header path. This config
+# has no semantic-selection filter, classifier endpoint, model artifact, or
+# tokenizer setting. A build with the semantic-classifier feature enabled
+# still routes only the model supplied by the client.
 #
 # Run with small and reasoning-large OpenAI-compatible backends on 3000/3001.
-# A reasoning prompt with model: small still routes to small.
 # Unknown models have no catch-all route and return 404.
-# Selection applies only to POST /v1/chat/completions.
 #
-# mode: auto_route is an explicit administrative opt-in. It also requires the
-# classifier and policy selector integration; the stock factory returns
-# 503 until that dependency is wired. Omitting model does not enable auto-route.
+# Usage:
+#   cargo run -p praxis-ai-proxy -- -c examples/configs/model-selection.yaml
+
 listeners:
   - name: inference-gateway
     address: "127.0.0.1:8080"
     filter_chains: [inference]
+
 filter_chains:
   - name: inference
     filters:
-      - filter: model_selection
-        # Default is respect_client; shown explicitly for operators.
-        mode: respect_client
+      - filter: model_to_header
+        header: X-Gateway-Model-Name
+
       - filter: router
         routes:
           - path: "/v1/chat/completions"
@@ -28,11 +32,13 @@ filter_chains:
             headers:
               x-gateway-model-name: reasoning-large
             cluster: reasoning-large
+
       - filter: load_balancer
         clusters:
           - name: small
             endpoints: ["127.0.0.1:3000"]
           - name: reasoning-large
             endpoints: ["127.0.0.1:3001"]
+
 insecure_options:
   allow_private_endpoints: true

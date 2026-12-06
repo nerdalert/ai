@@ -1,0 +1,84 @@
+# Experimental automatic routing for native Chat Completions.
+#
+# This pilot sends the complete supported system/developer/user/assistant
+# history in a request to the configured classifier. Basic Auth is shown only
+# as a test identity source; it is experimental and not suitable for production.
+# The subject allowlist grants disclosure of all four supported message roles.
+# Use an approved internal classifier endpoint and provision the exact tokenizer
+# artifact whose SHA-256 is configured below. The llm-d service and backends
+# must advertise the pinned revisions and model IDs used by this policy.
+#
+# Build/run with:
+#   cargo run -p praxis-ai-proxy --features semantic-classifier -- \
+#     -c examples/configs/model-selection-auto-route.yaml
+
+listeners:
+  - name: semantic-auto-pilot
+    address: "0.0.0.0:8081"
+    filter_chains: [semantic-auto-pilot]
+    automatic_model_selection: true
+
+clusters:
+  - name: qwen-small
+    endpoints: ["127.0.0.1:3000"]
+  - name: qwen-large
+    endpoints: ["127.0.0.1:3001"]
+
+filter_chains:
+  - name: semantic-auto-pilot
+    filters:
+      - filter: basic_auth
+        strip_authorization: true
+        credentials:
+          - username: pilot-user
+            env_var: SEMANTIC_ROUTER_PILOT_PASSWORD
+
+      - filter: model_selection
+        mode: auto_route
+        header: X-Gateway-Model-Name
+        semantic:
+          classifier:
+            endpoint: http://llm-d-classifier:50051
+            timeout_ms: 250
+            max_concurrent_requests: 8
+            max_request_bytes: 65536
+            max_response_bytes: 32768
+            tokenizer_path: /var/lib/llm-d-semantic-classifier/tokenizer.json
+            tokenizer_sha256: 851ca67100d372ca3ae031a6abd168f53489eebfd7d89523f35c5c9b4d372c3c
+            max_input_tokens: 256
+            classifier_id: complexity
+            model_revision: c5f55ef419d268ba843c544dc00988d1e9878044
+            tokenizer_revision: c5f55ef419d268ba843c544dc00988d1e9878044
+            taxonomy_revision: scr-default-anchors-v1
+          disclosure_subjects: [pilot-user]
+          model_entitlements:
+            pilot-user: [Qwen/Qwen3-0.6B, Qwen/Qwen3-1.7B]
+          label_to_model:
+            SIMPLE: Qwen/Qwen3-0.6B
+            MEDIUM: Qwen/Qwen3-0.6B
+            COMPLEX: Qwen/Qwen3-1.7B
+            REASONING: Qwen/Qwen3-1.7B
+          max_output_tokens: 128
+
+      - filter: intelligent_route
+        local_site: semantic-pilot
+        model_header: X-Gateway-Model-Name
+        candidates:
+          - kind: inference_model
+            name: Qwen/Qwen3-0.6B
+            site: semantic-pilot
+            cluster: qwen-small
+            fresh: true
+          - kind: inference_model
+            name: Qwen/Qwen3-1.7B
+            site: semantic-pilot
+            cluster: qwen-large
+            fresh: true
+
+      - filter: load_balancer
+        clusters:
+          - name: qwen-small
+          - name: qwen-large
+
+insecure_options:
+  allow_private_endpoints: true

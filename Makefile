@@ -1004,12 +1004,7 @@ patch-praxis:
 		echo "Already patched — run 'make unpatch-praxis' first"; \
 		exit 1; \
 	fi
-	@printf '\n[patch."https://github.com/praxis-proxy/praxis"]\n\
-	praxis-proxy-core = { path = "../praxis/crates/core" }\n\
-	praxis-proxy-filter = { path = "../praxis/crates/filter" }\n\
-	praxis-proxy-protocol = { path = "../praxis/crates/protocol" }\n\
-	praxis-proxy-tls = { path = "../praxis/crates/tls" }\n\
-	praxis-proxy = { path = "../praxis/crates/server" }\n' >> Cargo.toml
+	@printf '\n[patch."https://github.com/praxis-proxy/praxis"]\npraxis-proxy-core = { path = "../praxis/crates/core" }\npraxis-proxy-filter = { path = "../praxis/crates/filter" }\npraxis-proxy-protocol = { path = "../praxis/crates/protocol" }\npraxis-proxy-tls = { path = "../praxis/crates/tls" }\npraxis-proxy = { path = "../praxis/crates/server" }\n' >> Cargo.toml
 	@echo "Patched Cargo.toml to use ../praxis path dependencies"
 
 unpatch-praxis:
@@ -1017,7 +1012,7 @@ unpatch-praxis:
 		echo "Nothing to unpatch"; \
 		exit 0; \
 	fi
-	@sed -i.bak '\@^\[patch\."https://github\.com/praxis-proxy/praxis"\]@,$$d' Cargo.toml && rm -f Cargo.toml.bak
+	@sed -i.bak '\@^\[patch\."https://github\.com/praxis-proxy/praxis"\]@,$$d' Cargo.toml && sed -i '$${/^$$/d;}' Cargo.toml && rm -f Cargo.toml.bak
 	@echo "Removed the Praxis path overrides from Cargo.toml"
 
 # -------------------------------------------------------------------

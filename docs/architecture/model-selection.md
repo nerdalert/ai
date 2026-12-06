@@ -8,62 +8,118 @@ explicit client choices by default.
 
 ## Decision
 
-`model_selection` has two administrative modes. Configure the incoming
-inference Gateway's filter chain; separate listeners can use different
-pipelines/modes. This implements a per-Gateway pipeline setting, not per-tenant
-policy or a client toggle. Do not implement per-route variation using
-body-skipping branch subchains.
+There are three deployment states. Configure intent on the listener's
+incoming inference chain; separate listeners can use separate chains. This is
+an administrator choice, not a per-tenant policy or a client toggle. Do not
+implement per-route variation using body-skipping branch subchains.
 
-- `respect_client`, the default: require a valid body `model`, stamp that
-  trusted identity for routing, and never invoke semantic selection. Preserve
-  body bytes. A difficult prompt does not override `model: small`.
-- `auto_route`: allow an omitted model, disregard supplied model preferences,
-  invoke the platform selector, and write its chosen public model into the body
-  and routing header. The selector can return an explicitly configured fallback
-  or reject according to the degradation policy.
+- Omit `model_selection` for the ordinary listener. It keeps the configured
+  request path and does not load classifier settings or model artifacts.
+- Add `model_selection` with `mode: respect_client` to validate and route the
+  supplied model without calling a classifier. This filter reads the full
+  request body, so it has different buffering behavior from the ordinary
+  listener even though it skips classification.
+- Use `mode: auto_route` only on a dedicated pilot listener that also sets
+  `automatic_model_selection: true`. The binary must be built with the
+  `semantic-classifier` feature. A feature-enabled binary remains in ordinary
+  mode unless this listener and filter are configured together.
 
-See the [filter reference](../filters/routing/model_selection.md) for fields
-and the [runnable example](../../examples/configs/model-selection.yaml).
+- `respect_client`: require a valid body `model`, stamp that trusted identity
+  for routing, and never invoke semantic selection. Preserve body bytes. A
+  difficult prompt does not override `model: small`; the client choice remains
+  effective on this listener.
+- `auto_route`: require authenticated identity, classifier disclosure approval,
+  and at least one entitled model before sending the supported history to the
+  classifier. The classifier returns versioned evidence; Praxis AI validates
+  it, maps the result through static policy, checks entitlement, and commits the
+  effective model after `intelligent_route` selects the matching candidate.
+  A valid supplied model may be replaced; a missing model is allowed. Invalid
+  model JSON and `model: auto` are rejected. The listener opt-in is required
+  even when classifier support is compiled into the binary.
 
-Each request uses its pipeline's immutable mode. This filter does not implement
-chat affinity: any session stickiness belongs to the semantic policy
-integration. A chat started with an explicit small model can subsequently use
-an admin-enabled auto-route endpoint. The selector then applies classification
-and any configured session policy; switching models is possible, not
-guaranteed. The client must supply its API's required history.
-Provider-specific retained state is not migrated between models by this filter.
+See the [filter reference](../filters/routing/model_selection.md) for fields,
+the [ordinary listener example](../../examples/configs/model-selection.yaml),
+the [respect-client example](../../examples/configs/model-selection-respect-client.yaml),
+and the [opt-in auto-route pilot](../../examples/configs/model-selection-auto-route.yaml).
+
+Each request uses its pipeline's immutable mode. The auto-route pilot is
+stateless: it sends an empty classifier session ID and classifies only the
+history supplied in that request. `FULL` means complete supported request
+history, not proof that the client supplied every earlier turn. This filter
+does not pin a model across requests or migrate provider state.
 
 ## Placement and ownership
 
 ```mermaid
 flowchart TD
-    A[JSON inference request] --> B[model_selection]
-    B --> C{Admin mode}
-    C -->|respect_client| D[Explicit client model; zero selector calls]
-    C -->|auto_route| E[classify request]
-    E --> F[classification to published model]
-    E -->|no classification| G[explicit fallback or rejection]
-    F --> H[effective body model and trusted stamp]
-    G -->|fallback| H
-    G -->|reject| X[Return error before model quota]
-    D --> H
-    H --> I[Model-aware authorization/quota and guardrails]
-    I --> J[Fail-closed BBR pool router; unknown = 404]
-    J --> K[Selected pool EPP chooses replica]
-    K --> L[Response with effective identity header]
+    A[JSON inference request] --> B[Bounded body pre-read]
+    B --> C[Basic Auth; strip Authorization]
+    C --> D[model_selection]
+    D --> E{Configured mode}
+    E -->|respect_client| F[Explicit model; preserve body bytes]
+    E -->|auto_route| G[Check disclosure and model entitlement]
+    G --> H[Validate ordered FULL history and tokenizer limit]
+    H --> I[Persistent gRPC classifier returns evidence]
+    I --> J[Validate correlation and pinned revisions]
+    J --> K[Map label or permitted fallback; recheck entitlement]
+    F --> L[Typed effective model and trusted routing stamp]
+    K --> L
+    L --> M[Static intelligent_route candidate]
+    M --> N[Commit top-level body model after route match]
+    N --> O[load_balancer selects configured backend]
+    O --> P[Response with effective identity header]
 ```
 
-Place this filter before API validation requiring a model, aliases/defaults,
-model-aware authorization/quota, guardrails, and pool routing. Identity
-authentication may supply trusted facts separately. The pipeline integration
-owns the assembled production order. Run body filters in the main incoming
-chain: branch subchains skip required body hooks. Inspection inherits core's
-configured body limits.
+The auto-route pilot requires exactly `basic_auth -> model_selection ->
+intelligent_route -> load_balancer`, with unconditional fail-closed filters and
+no branches, aliases, quota, guardrails, overlays, or preselected clusters.
+The pipeline validator also requires one static `inference_model` candidate
+per logical model, with every candidate on the router's `local_site` and no
+candidate-specific provider credentials. Each candidate's cluster must be
+declared by the downstream load balancer; the load balancer may still select
+among endpoints configured inside that cluster. This avoids relying on
+first-match behavior when a logical model has multiple candidate clusters.
+The per-subject model table is test policy, not production authorization. Run
+body filters in the main incoming chain; branch subchains skip required body
+hooks. The complete body is pre-read before request-phase filters, up to the
+configured body limit. Basic Auth, disclosure permission, and model entitlement
+run before request parsing for classification or any classifier call.
 
 The initial endpoint scope is `POST /v1/chat/completions` (query strings do not
-change matching). Other methods, catalog/health requests, Responses, Anthropic,
-MCP, and A2A bypass this filter. Additional inference protocols require an
-agreed extraction and policy contract; accepting any JSON body is unsafe.
+change matching). In `respect_client` mode, other methods and paths pass through
+unchanged. The `auto_route` pilot uses a dedicated listener and rejects other
+methods and paths with 400. Additional inference protocols require an agreed
+history and disclosure contract; accepting arbitrary JSON is unsafe.
+
+## Ordered client-supplied history
+
+The experimental `auto_route` path currently accepts only the `chat-text-v1`
+profile: a nonempty `messages` array of at most 128 entries, with string
+`content`, optional `system` and `developer` messages before user turns, and
+alternating `user` / `assistant` turns ending in a nonempty `user` message.
+Tool, function, multimodal, and other message fields or roles are rejected
+before classifier invocation. The gateway serializes the supported messages
+in their original order with explicit role boundaries. `FULL` means the full
+history supplied in this request; a stateless gateway cannot determine whether
+the client omitted older conversation context.
+
+`semantic.disclosure_subjects` is the disclosure grant for the entire supplied
+history. A listed, authenticated subject permits sending its `system`,
+`developer`, `user`, and `assistant` content to the configured classifier;
+there is no per-role policy in this pilot. Subjects outside that set are
+rejected before tokenization or classifier contact. This is static test policy,
+not integration with Praxis Policy or a production identity provider.
+
+The classifier receives one `complexity` signal, an empty session ID, and
+`FULL` completeness. The gateway checks the response correlation and exact
+classifier, model, tokenizer, and taxonomy revisions before mapping its ranked
+labels to configured logical models. The tokenizer is loaded from a local,
+digest-checked artifact and never truncates: histories above its configured
+256-token pilot limit are rejected. The client must supply exactly one positive
+`max_tokens` or `max_completion_tokens`; its value must not exceed the
+configured output limit accepted by every static destination. These limits and
+the static subject/model tables make the path an experimental qualification
+fixture, not a general capability-policy integration.
 
 `model_to_header` remains permissive field promotion; `model_rewrite` remains
 static aliases/defaults. Changing their defaults would break existing
@@ -78,63 +134,56 @@ membership and the required unknown-model 404. This filter validates only JSON
 and model identity, not prompts, roles, tools, or backend-specific parameter
 ranges.
 
-For KServe publisher IDs, `llmisvc_model_provider_resolver` can follow
-selection with the same configured header: it translates only the backend body
-model and preserves the public routing identity. Pending trusted selection
-takes precedence over the original client header, including when both body
-hooks share a context.
+The filter records the selected model and mode in proxy-owned metadata and
+returns the effective model in the configured response header. Provider-name
+translation and other model-aware consumers are outside this pilot chain.
 
-Proxy-owned `model_selection.mode`, `.original_model` (if supplied), and
-`.effective_model` metadata retain the decision. LLM metrics prefer the
-effective model over earlier API-parser metadata. Backend name translation can
-follow selection while preserving the public routing identity.
+## Classifier and model policy
 
-## Semantic integration boundary
+The feature-gated `semantic-classifier` client sends one `complexity` signal
+over a persistent HTTP/2 gRPC channel. It returns ranked evidence and exact
+classifier, model, tokenizer, and taxonomy revisions; it has no model, route,
+or fallback field. `ModelSelectionFilter` owns disclosure checks, configured
+label mapping, score and margin policy, entitlement checks, abstention and
+timeout fallback, and publication of the typed effective model. Tests may
+inject another evidence source through `from_config_with_selector`; that trait
+cannot choose a model.
 
-The host's filter factory supplies a shared async `SemanticModelSelector`
-through `ModelSelectionFilter::from_config_with_selector`. It receives a parsed
-JSON object **without top-level model** and request context for
-correlation/trusted identity and publication of classification/degradation
-metadata. It must not recover a model preference from the original request or
-client headers. It returns a published model or client-safe `Rejection`
-carrying the degrade policy's status, body, and headers. It owns transport
-deadlines, cancellation, confidence rules, mappings, entitlement/residency, and
-fallbacks.
-
-This filter supplies no classifier client, scoring model, taxonomy,
-label-to-pool map, or EPP plugin. Stock registration has no selector:
-auto-route returns an OpenAI-shaped 503, never the client model or an implicit
-largest/default model. The classifier/policy integration must wire its
-implementation into production registration. HTTP tests wire a deterministic
-selector to verify the handoff and real proxy routing; they do not prove live
-classifier interoperability. The degradation matrix is passed through, not
-reimplemented.
-
-The proposed integration has one final stamp writer: policy supplies its mapped
-public model to this filter rather than separately stamping the header. Confirm
-that boundary with policy and pipeline owners before wiring production; do not
-install two competing writers. The epic's live auto-route acceptance test
-remains dependent on that wiring and the real classifier, mapping, and
-degradation implementations.
+The client loads the configured tokenizer from a local file and verifies its
+SHA-256. It rejects history over 256 tokens without truncation. Its endpoint is
+operator configuration and must point to an approved internal service. The
+pilot does not integrate the static subject table with Praxis Policy or a
+production identity provider. Production authorization, TLS, and egress policy
+remain separate qualification gates.
 
 ## Validation and failures
 
-- Repeated top-level model fields: 400, zero semantic calls in either mode.
+- Repeated top-level JSON fields: 400 before classifier or backend dispatch.
 - Missing model in respect mode: 400, zero semantic calls.
-- Missing model in auto mode: invoke the selector.
-- Supplied null, non-string, empty/whitespace-only, unsafe, or over-256-byte
-  model in either mode: 400, zero semantic calls. Missing differs from null.
+- Missing model in auto mode: classify after authentication, disclosure, and
+  nonempty entitlement checks.
+- Supplied null, non-string, empty/whitespace-only, leading/trailing
+  whitespace, unsafe, or over-256-byte model in either mode: 400, zero
+  semantic calls. Missing differs from null.
 - Syntactically valid unknown model in respect mode: downstream BBR 404.
 - Syntactically valid unknown model in auto mode: ignore it for selection.
-- Missing selector or invalid selected identity: 503 without pool forwarding.
-- Selector rejection, including overload 429/unavailable 503: pass through
-  without rewriting the body or selecting a pool. This filter reserves no
-  quota.
+- Unauthorized identity, denied disclosure, or empty entitlement: 401/403 and
+  zero classifier and backend calls.
+- Unsupported auto request or tokenizer-limit failure: 400/413 and zero backend
+  calls. The client must supply one positive output limit within policy.
+- Gateway-local classifier timeout: 504 unless timeout fallback is enabled.
+  Only expiration of the gateway's local timer permits timeout fallback. A
+  remote `CANCELLED` or `DEADLINE_EXCEEDED` is an unavailable service (503)
+  and does not fall back, regardless of its message or observation time. Overload is 429. Invalid
+  or mismatched evidence is 502. These failures do not fall back.
+- Abstention or a below-threshold ranking returns 422 unless abstention
+  fallback is enabled. Both fallback paths recheck that the configured model
+  is entitled to the authenticated subject.
 
 Locally generated errors use the OpenAI JSON envelope even with `stream: true`;
-no SSE response has been committed. Content never enters logs. Requests are
-parsed once; respect mode does not serialize. Auto mode serializes once; core
-repairs Content-Length.
+no SSE response has been committed. Request content is not logged. Respect
+mode does not serialize the body. Auto mode changes only the top-level `model`
+after route selection and updates `Content-Length` before forwarding.
 
 ## Playground, Studio, and catalog
 
@@ -163,9 +212,8 @@ unchanged.
 
 ## Choices requiring agreement
 
-The ticket leaves missing/invalid-model behavior, exact config scope, endpoint
-coverage, selector API/stamp ownership, and UI identity carrier open. This
-implementation chooses the 400 rules above, per-Gateway pipeline config, Chat
-Completions scope, a typed shared selector with one final stamp writer, and an
-effective-model response header. Review these with the semantic-routing and UI
-owners before merging. This ADR is not marked accepted until reviewed.
+The pilot fixes the request path, history profile, evidence contract, static
+model mapping, and exact filter order described above. It does not qualify
+production policy, arbitrary model capabilities, other inference protocols,
+conversation state, or provider portability. This ADR remains proposed until
+maintainers review the design and deployment gates.
