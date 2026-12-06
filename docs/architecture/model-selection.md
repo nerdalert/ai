@@ -173,9 +173,10 @@ remain separate qualification gates.
   calls. The client must supply one positive output limit within policy.
 - History validation timeout: 504 with no classifier call or inference fallback.
 - Gateway-local classifier timeout after history validation: 504 unless timeout
-  fallback is enabled. A
-  remote `CANCELLED` or `DEADLINE_EXCEEDED` is an unavailable service (503)
-  and does not fall back, regardless of its message or observation time. Overload is 429. Invalid
+  fallback is enabled. Only the gateway timer branch may enable that fallback.
+  A received remote `CANCELLED` or `DEADLINE_EXCEEDED` is an unavailable service
+  (503) and does not fall back, regardless of its message or when the task is
+  resumed to map the status. Overload is 429. Invalid
   or mismatched evidence is 502. These failures do not fall back.
 - Abstention or a below-threshold ranking returns 422 unless abstention
   fallback is enabled. Both fallback paths recheck that the configured model

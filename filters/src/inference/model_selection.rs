@@ -199,8 +199,8 @@ struct SemanticPolicyConfig {
     /// Permit fallback after explicit abstention or a ranking below the score or margin threshold.
     #[serde(default)]
     fallback_on_abstain: bool,
-    /// Permit fallback only after the gateway's local classifier deadline expires.
-    /// Remote `CANCELLED` or `DEADLINE_EXCEEDED` before that deadline is unavailable.
+    /// Permit fallback only when the gateway's local deadline timer wins.
+    /// Received remote `CANCELLED` or `DEADLINE_EXCEEDED` statuses never qualify.
     #[serde(default)]
     fallback_on_timeout: bool,
     /// Minimum cosine score. This is a routing policy threshold, not confidence.

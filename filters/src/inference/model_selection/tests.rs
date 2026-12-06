@@ -754,9 +754,23 @@ async fn only_configured_abstention_and_timeout_fallbacks_may_dispatch() {
     assert_eq!(rejection.status, 429);
     assert!(context.filter_metadata.get(EFFECTIVE_MODEL).is_none());
 
-    let selector = Arc::new(Selector::new(MockResult::Failure(ClassifierFailure::Preflight(
-        PreflightFailure::DeadlineExceeded,
-    ))));
+    let selector = Arc::new(Selector::new(MockResult::Failure(ClassifierFailure::Unavailable)));
+    let filter = build_filter(&config, Arc::clone(&selector));
+    let body = auto_body();
+    let request = make_authenticated_request("alice");
+    let mut context = make_filter_context(&request);
+    context.buffered_request_body = Some(body);
+    assert!(matches!(authenticate(&mut context).await, FilterAction::Continue));
+    let FilterAction::Reject(rejection) = filter.on_request(&mut context).await.unwrap() else {
+        panic!("a remote classifier status unexpectedly used timeout fallback")
+    };
+    assert_eq!(rejection.status, 503);
+    assert!(context.filter_metadata.get(EFFECTIVE_MODEL).is_none());
+
+    let selector = Arc::new(
+        Selector::new(MockResult::Evidence(ranked_evidence("COMPLEX")))
+            .with_preflight_failure(PreflightFailure::DeadlineExceeded),
+    );
     let filter = build_filter(&config, Arc::clone(&selector));
     let body = auto_body();
     let request = make_authenticated_request("alice");
@@ -767,6 +781,10 @@ async fn only_configured_abstention_and_timeout_fallbacks_may_dispatch() {
         panic!("history validation timeout unexpectedly used fallback")
     };
     assert_eq!(rejection.status, 504);
+    let response_body: Value = serde_json::from_slice(rejection.body.as_deref().unwrap()).unwrap();
+    assert_eq!(response_body["error"]["code"], "history_validation_timeout");
+    assert_eq!(selector.preflight_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(selector.classify_calls.load(Ordering::SeqCst), 0);
     assert!(context.filter_metadata.get(EFFECTIVE_MODEL).is_none());
 }
 

@@ -8,6 +8,7 @@
 
 use std::{
     collections::BTreeSet,
+    future::Future,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -70,6 +71,8 @@ pub(crate) struct GrpcSemanticClassifier {
     #[cfg(test)]
     tokenization_gate: Option<Arc<TokenizationGate>>,
     #[cfg(test)]
+    status_mapping_gate: Option<Arc<StatusMappingGate>>,
+    #[cfg(test)]
     tokenizer_started: Arc<std::sync::atomic::AtomicUsize>,
     /// Expected identity returned by the classifier.
     expected_classifier_id: String,
@@ -105,12 +108,23 @@ impl GrpcSemanticClassifier {
             #[cfg(test)]
             tokenization_gate: None,
             #[cfg(test)]
+            status_mapping_gate: None,
+            #[cfg(test)]
             tokenizer_started: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             expected_classifier_id: config.classifier_id,
             expected_model_revision: config.model_revision,
             expected_tokenizer_revision: config.tokenizer_revision,
             expected_taxonomy_revision: config.taxonomy_revision,
         })
+    }
+
+    /// Pause test RPC status mapping after the transport result has arrived.
+    #[cfg(test)]
+    async fn before_remote_status_mapping(&self) {
+        if let Some(gate) = &self.status_mapping_gate {
+            gate.entered.notify_one();
+            gate.release.notified().await;
+        }
     }
 }
 
@@ -222,6 +236,12 @@ impl Drop for CancelTokenizerOnDrop {
 struct TokenizationGate {
     started: std::sync::Barrier,
     release: std::sync::Barrier,
+}
+
+#[cfg(test)]
+struct StatusMappingGate {
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
 }
 
 #[async_trait::async_trait]
@@ -337,17 +357,31 @@ async fn call_classifier(
                 .max_decoding_message_size(client.max_response_bytes)
         })
     }));
-    let client = match tokio::time::timeout_at(deadline, initialize).await {
-        Err(_) => return Err(ClassifierFailure::Timeout),
-        Ok(Err(_error)) => return Err(ClassifierFailure::Unavailable),
-        Ok(Ok(client)) => client,
+    let rpc_channel = match wait_for_local_deadline(deadline, initialize).await? {
+        Err(_error) => return Err(ClassifierFailure::Unavailable),
+        Ok(client) => client,
     };
-    let mut client = client.clone();
-    let rpc = Box::pin(client.classify(grpc_request));
-    match tokio::time::timeout_at(deadline, rpc).await {
-        Err(_) => Err(ClassifierFailure::Timeout),
-        Ok(Err(status)) => Err(map_status(&status, tokio::time::Instant::now() >= deadline)),
-        Ok(Ok(response)) => Ok(Box::new(response.into_inner())),
+    let mut rpc_client = rpc_channel.clone();
+    let rpc = Box::pin(rpc_client.classify(grpc_request));
+    match wait_for_local_deadline(deadline, rpc).await? {
+        Err(status) => {
+            #[cfg(test)]
+            client.before_remote_status_mapping().await;
+            Err(map_status(&status))
+        },
+        Ok(response) => Ok(Box::new(response.into_inner())),
+    }
+}
+
+/// Prefer the gateway timer when it has elapsed before a network future is polled.
+async fn wait_for_local_deadline<T>(
+    deadline: tokio::time::Instant,
+    future: impl Future<Output = T>,
+) -> Result<T, ClassifierFailure> {
+    tokio::select! {
+        biased;
+        () = tokio::time::sleep_until(deadline) => Err(ClassifierFailure::Timeout),
+        result = future => Ok(result),
     }
 }
 
@@ -424,14 +458,13 @@ fn decode_ranks(ranks: Vec<proto::RankedSignal>) -> Result<EvidenceOutcome, Clas
     Ok(EvidenceOutcome::Ranked(ranked))
 }
 
-/// Map tonic status codes without inferring local timeout from remote text.
-fn map_status(status: &Status, local_deadline_elapsed: bool) -> ClassifierFailure {
+/// Map a received gRPC status; only the local timer can produce `Timeout`.
+fn map_status(status: &Status) -> ClassifierFailure {
     match status.code() {
-        // Tonic can report its local grpc-timeout as CANCELLED or
-        // DEADLINE_EXCEEDED before timeout_at wins the race. Those codes only
-        // permit timeout fallback when the gateway's own monotonic deadline has
-        // elapsed; remote codes and messages alone are not evidence of timeout.
-        tonic::Code::DeadlineExceeded | tonic::Code::Cancelled if local_deadline_elapsed => ClassifierFailure::Timeout,
+        // A received status is a remote outcome, even if local wall time has
+        // advanced while the caller is being rescheduled. The local timer branch
+        // in call_classifier is the sole source of timeout fallback eligibility.
+        tonic::Code::DeadlineExceeded | tonic::Code::Cancelled => ClassifierFailure::Unavailable,
         tonic::Code::ResourceExhausted => ClassifierFailure::Overloaded,
         tonic::Code::InvalidArgument | tonic::Code::DataLoss => ClassifierFailure::InvalidResponse,
         _ => ClassifierFailure::Unavailable,
@@ -684,6 +717,7 @@ mod tests {
             max_input_tokens: 256,
             tokenizer: Arc::new(tokenizers::Tokenizer::new(tokenizers::models::bpe::BPE::default())),
             tokenization_gate: None,
+            status_mapping_gate: None,
             tokenizer_started: Arc::new(AtomicUsize::new(0)),
             expected_classifier_id: CLASSIFIER_ID.to_owned(),
             expected_model_revision: MODEL_REVISION.to_owned(),
@@ -710,6 +744,13 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    fn status_mapping_gate() -> Arc<StatusMappingGate> {
+        Arc::new(StatusMappingGate {
+            entered: Notify::new(),
+            release: Notify::new(),
+        })
     }
 
     #[tokio::test]
@@ -793,16 +834,41 @@ mod tests {
         server.stop().await;
     }
 
+    #[tokio::test]
+    async fn received_remote_timeout_status_stays_remote_after_the_local_deadline() {
+        for code in [Code::Cancelled, Code::DeadlineExceeded] {
+            let server = start_server(Behavior::GrpcStatus(code)).await;
+            let gate = status_mapping_gate();
+            let mut classifier = client(server.address, Duration::from_millis(500), 1);
+            classifier.status_mapping_gate = Some(Arc::clone(&gate));
+            let classifier = Arc::new(classifier);
+            let pending_classifier = Arc::clone(&classifier);
+            let request = tokio::spawn(async move { pending_classifier.classify("race", "context").await });
+
+            timeout(Duration::from_secs(2), gate.entered.notified()).await.unwrap();
+            sleep(Duration::from_millis(550)).await;
+            gate.release.notify_one();
+
+            assert_eq!(
+                request.await.unwrap().unwrap_err(),
+                ClassifierFailure::Unavailable,
+                "once the remote status wins the RPC race, elapsed wall time cannot turn it into a local timeout"
+            );
+            assert_eq!(server.state.requests.lock().await.len(), 1);
+            server.stop().await;
+        }
+    }
+
     #[test]
-    fn remote_deadline_statuses_require_local_deadline_expiry() {
+    fn remote_deadline_statuses_never_become_local_timeout() {
         for status in [
             Status::cancelled("Timeout expired"),
             Status::deadline_exceeded("Timeout expired"),
         ] {
             assert_eq!(
-                map_status(&status, false),
+                map_status(&status),
                 ClassifierFailure::Unavailable,
-                "remote status codes and messages cannot prove the gateway timer fired"
+                "received remote statuses cannot prove that the gateway timer fired"
             );
         }
     }
@@ -810,7 +876,7 @@ mod tests {
     #[test]
     fn remote_overload_remains_overload_after_the_local_deadline() {
         assert_eq!(
-            map_status(&Status::resource_exhausted("classifier busy"), true),
+            map_status(&Status::resource_exhausted("classifier busy")),
             ClassifierFailure::Overloaded,
             "an overload response must not activate timeout fallback"
         );

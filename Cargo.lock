@@ -4183,7 +4183,7 @@ dependencies = [
 [[package]]
 name = "praxis-proxy"
 version = "0.8.0"
-source = "git+https://github.com/nerdalert/praxis?rev=b85363a9c854198b905a99a3daa82463a15439e4#b85363a9c854198b905a99a3daa82463a15439e4"
+source = "git+https://github.com/nerdalert/praxis?rev=54aa640de5bb9ac9401e73d2981a197a83f41e00#54aa640de5bb9ac9401e73d2981a197a83f41e00"
 dependencies = [
  "cargo_metadata",
  "clap",
@@ -4204,7 +4204,7 @@ dependencies = [
 [[package]]
 name = "praxis-proxy-core"
 version = "0.8.0"
-source = "git+https://github.com/nerdalert/praxis?rev=b85363a9c854198b905a99a3daa82463a15439e4#b85363a9c854198b905a99a3daa82463a15439e4"
+source = "git+https://github.com/nerdalert/praxis?rev=54aa640de5bb9ac9401e73d2981a197a83f41e00#54aa640de5bb9ac9401e73d2981a197a83f41e00"
 dependencies = [
  "async-trait",
  "bytes",
@@ -4231,7 +4231,7 @@ dependencies = [
 [[package]]
 name = "praxis-proxy-filter"
 version = "0.8.0"
-source = "git+https://github.com/nerdalert/praxis?rev=b85363a9c854198b905a99a3daa82463a15439e4#b85363a9c854198b905a99a3daa82463a15439e4"
+source = "git+https://github.com/nerdalert/praxis?rev=54aa640de5bb9ac9401e73d2981a197a83f41e00#54aa640de5bb9ac9401e73d2981a197a83f41e00"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -4265,7 +4265,7 @@ dependencies = [
 [[package]]
 name = "praxis-proxy-protocol"
 version = "0.8.0"
-source = "git+https://github.com/nerdalert/praxis?rev=b85363a9c854198b905a99a3daa82463a15439e4#b85363a9c854198b905a99a3daa82463a15439e4"
+source = "git+https://github.com/nerdalert/praxis?rev=54aa640de5bb9ac9401e73d2981a197a83f41e00#54aa640de5bb9ac9401e73d2981a197a83f41e00"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -4296,7 +4296,7 @@ dependencies = [
 [[package]]
 name = "praxis-proxy-tls"
 version = "0.8.0"
-source = "git+https://github.com/nerdalert/praxis?rev=b85363a9c854198b905a99a3daa82463a15439e4#b85363a9c854198b905a99a3daa82463a15439e4"
+source = "git+https://github.com/nerdalert/praxis?rev=54aa640de5bb9ac9401e73d2981a197a83f41e00#54aa640de5bb9ac9401e73d2981a197a83f41e00"
 dependencies = [
  "arc-swap",
  "notify",

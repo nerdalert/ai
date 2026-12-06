@@ -125,11 +125,11 @@ zstd = "0.14.0"
 # Policy Engine) and the pure-Rust cryptography its plugins carry; praxis-ai
 # forwards that engine through its own `policy-engine` feature instead, on by
 # default and off in the FIPS build (see FIPS_FEATURES in the Makefile).
-praxis-core = { git = "https://github.com/nerdalert/praxis", rev = "b85363a9c854198b905a99a3daa82463a15439e4", package = "praxis-proxy-core" }
-praxis-filter = { git = "https://github.com/nerdalert/praxis", rev = "b85363a9c854198b905a99a3daa82463a15439e4", package = "praxis-proxy-filter", default-features = false, features = ["basic-auth-filter"] }
-praxis-protocol = { git = "https://github.com/nerdalert/praxis", rev = "b85363a9c854198b905a99a3daa82463a15439e4", package = "praxis-proxy-protocol" }
-praxis-tls = { git = "https://github.com/nerdalert/praxis", rev = "b85363a9c854198b905a99a3daa82463a15439e4", package = "praxis-proxy-tls" }
-praxis = { git = "https://github.com/nerdalert/praxis", rev = "b85363a9c854198b905a99a3daa82463a15439e4", package = "praxis-proxy", default-features = false, features = ["config-reload", "admin-api", "pingora"] }
+praxis-core = { git = "https://github.com/nerdalert/praxis", rev = "54aa640de5bb9ac9401e73d2981a197a83f41e00", package = "praxis-proxy-core" }
+praxis-filter = { git = "https://github.com/nerdalert/praxis", rev = "54aa640de5bb9ac9401e73d2981a197a83f41e00", package = "praxis-proxy-filter", default-features = false, features = ["basic-auth-filter"] }
+praxis-protocol = { git = "https://github.com/nerdalert/praxis", rev = "54aa640de5bb9ac9401e73d2981a197a83f41e00", package = "praxis-proxy-protocol" }
+praxis-tls = { git = "https://github.com/nerdalert/praxis", rev = "54aa640de5bb9ac9401e73d2981a197a83f41e00", package = "praxis-proxy-tls" }
+praxis = { git = "https://github.com/nerdalert/praxis", rev = "54aa640de5bb9ac9401e73d2981a197a83f41e00", package = "praxis-proxy", default-features = false, features = ["config-reload", "admin-api", "pingora"] }
 ppe = { version = "0.7.0", package = "praxis-policy" }
 praxis-test-utils = { path = "tests/utils", default-features = false }
 

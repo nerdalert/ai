@@ -20,7 +20,8 @@ use std::{
 use async_trait::async_trait;
 use bytes::Bytes;
 use praxis_ai_filters::{
-    ClassifierFailure, EvidenceOutcome, ModelSelectionFilter, RankedLabel, SemanticEvidence, SemanticModelSelector,
+    ClassifierFailure, EvidenceOutcome, ModelSelectionFilter, PreflightFailure, RankedLabel, SemanticEvidence,
+    SemanticModelSelector,
 };
 use praxis_filter::{FilterFactory, FilterRegistry};
 use praxis_test_utils::{
@@ -163,6 +164,19 @@ impl SemanticModelSelector for Selector {
                 },
             ]),
         })
+    }
+}
+
+/// Models local history validation expiring before the gRPC request is sent.
+struct PreflightTimeoutSelector {
+    preflight_failures: AtomicUsize,
+}
+
+#[async_trait]
+impl SemanticModelSelector for PreflightTimeoutSelector {
+    async fn classify(&self, _request_id: &str, _context: &str) -> Result<SemanticEvidence, ClassifierFailure> {
+        self.preflight_failures.fetch_add(1, Ordering::SeqCst);
+        Err(ClassifierFailure::Preflight(PreflightFailure::DeadlineExceeded))
     }
 }
 
@@ -650,6 +664,31 @@ fn auto_route_auth_disclosure_and_empty_eligibility_stop_before_classifier_or_ba
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert!(backends.small.requests().is_empty());
     assert!(backends.large.requests().is_empty());
+}
+
+#[test]
+fn model_selection_history_validation_deadline_does_not_use_timeout_fallback() {
+    let backends = Backends::new();
+    let policy = format!("{AUTHZ_TEST_POLICY}fallback_model: small\nfallback_on_timeout: true\n");
+    let config = auto_route_config(&backends, "preflight_timeout_model_selection", AUTHZ_TEST_AUTH, &policy);
+    let selector = Arc::new(PreflightTimeoutSelector {
+        preflight_failures: AtomicUsize::new(0),
+    });
+    let registry = registry_with_selector("preflight_timeout_model_selection", selector.clone());
+    let proxy = start_proxy_with_registry(&config, &registry);
+    let body = format!("{{{AUTO_BODY_FIELDS}}}");
+
+    let response = http_send(proxy.addr(), &authenticated_post(&body));
+    assert_eq!(parse_status(&response), 504, "{response}");
+    let envelope: Value = serde_json::from_str(&parse_body(&response)).unwrap();
+    assert_eq!(envelope["error"]["code"], "history_validation_timeout");
+    assert_eq!(selector.preflight_failures.load(Ordering::SeqCst), 1);
+    assert!(
+        backends.small.requests().is_empty(),
+        "timeout fallback must not dispatch"
+    );
+    assert!(backends.large.requests().is_empty());
+    assert!(!response.to_ascii_lowercase().contains("x-gateway-model-name:"));
 }
 
 #[test]
