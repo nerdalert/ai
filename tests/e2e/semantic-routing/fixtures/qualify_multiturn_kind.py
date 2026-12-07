@@ -104,7 +104,9 @@ def wait_for(predicate: Any, description: str, seconds: float = 8.0) -> None:
     raise AssertionError(f"timed out waiting for {description}")
 
 
-def wait_for_classifier_cancel_before_deadline(request: dict[str, Any], description: str) -> dict[str, Any]:
+def wait_for_classifier_cancel_after_reset(
+    request: dict[str, Any], description: str, reset_at_unix_ms: int
+) -> dict[str, Any]:
     request_id = request["request_id"]
     wait_for(
         lambda: any(
@@ -122,14 +124,24 @@ def wait_for_classifier_cancel_before_deadline(request: dict[str, Any], descript
     grpc_timeout = request.get("grpc_timeout", "")
     if not grpc_timeout.endswith("u") or not grpc_timeout[:-1].isdigit():
         raise AssertionError(f"{description}: classifier request lacks microsecond grpc-timeout metadata: {request!r}")
-    deadline_ms = int(grpc_timeout[:-1]) / 1000
-    cancellation_ms = float(cancellation.get("latency_ms", 0))
-    if cancellation_ms >= deadline_ms - 500:
+    received_at_unix_ms = int(request["received_at_unix_ms"])
+    deadline_at_unix_ms = received_at_unix_ms + int(grpc_timeout[:-1]) / 1000
+    cancelled_at_unix_ms = int(cancellation["finished_at_unix_ms"])
+    reset_to_cancel_ms = cancelled_at_unix_ms - reset_at_unix_ms
+    cancel_before_deadline_ms = deadline_at_unix_ms - cancelled_at_unix_ms
+    if reset_to_cancel_ms < 0 or reset_to_cancel_ms > 250:
         raise AssertionError(
-            f"{description}: cancellation was too close to the local deadline to prove disconnect cancellation: "
-            f"cancelled={cancellation_ms:.1f}ms deadline={deadline_ms:.1f}ms"
+            f"{description}: classifier did not observe the client reset within 250 ms: "
+            f"reset_to_cancel={reset_to_cancel_ms:.1f}ms"
         )
-    cancellation["grpc_deadline_ms"] = deadline_ms
+    if cancel_before_deadline_ms < 250:
+        raise AssertionError(
+            f"{description}: classifier cancellation was not clearly before the RPC deadline: "
+            f"cancel_before_deadline={cancel_before_deadline_ms:.1f}ms"
+        )
+    cancellation["client_reset_unix_ms"] = reset_at_unix_ms
+    cancellation["reset_to_cancel_ms"] = reset_to_cancel_ms
+    cancellation["cancel_before_deadline_ms"] = cancel_before_deadline_ms
     return cancellation
 
 
@@ -168,19 +180,23 @@ def open_held_http1_auto_request(request_id: str) -> tuple[socket.socket, dict[s
         raise
 
 
-def abort_http1_request(sock: socket.socket) -> None:
+def abort_http1_request(sock: socket.socket) -> int:
     # SO_LINGER with a zero timeout makes close an immediate TCP reset, so the
     # test does not accidentally leave a request alive until its RPC deadline.
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    reset_at_unix_ms = time.time_ns() // 1_000_000
     sock.close()
+    return reset_at_unix_ms
 
 
 def assert_http1_disconnect_cancelled(
     sock: socket.socket, classifier_request: dict[str, Any], request_id: str
 ) -> dict[str, Any]:
-    abort_http1_request(sock)
-    cancellation = wait_for_classifier_cancel_before_deadline(
-        classifier_request, f"HTTP/1 client reset cancellation for {request_id}"
+    reset_at_unix_ms = abort_http1_request(sock)
+    cancellation = wait_for_classifier_cancel_after_reset(
+        classifier_request,
+        f"HTTP/1 client reset cancellation for {request_id}",
+        reset_at_unix_ms,
     )
     time.sleep(0.2)
     if any(
