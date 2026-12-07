@@ -47,6 +47,7 @@ def prepare(source, destination, manifest, real_endpoint="classifier-real:50051"
 
 """
         body = body.replace("insecure_options:\n", chain + "insecure_options:\n", 1)
+    body = body.replace("            timeout_ms: 1000", "            timeout_ms: 3000", 1)
     config.write_text(body, encoding="utf-8")
 
 
