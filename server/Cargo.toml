@@ -79,6 +79,7 @@ token-ceiling-filter = ["praxis-ai-filters/token-ceiling-filter", "experimental"
 inflight-tracker-filter = ["praxis-ai-filters/inflight-tracker-filter", "experimental"]
 # Experimental request-local llm-d classifier transport for authenticated
 # native Chat Completions model selection.
+semantic-classifier-native = ["praxis-ai-filters/semantic-classifier-native", "experimental"]
 semantic-classifier = ["praxis-ai-filters/semantic-classifier", "experimental"]
 # Marker feature activated transitively by any experimental feature.
 experimental = ["praxis-ai-filters/experimental"]

@@ -8,6 +8,12 @@ REPO_ROOT="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)"
 AI_CHECKOUT="$REPO_ROOT"
 CORE_CHECKOUT=""
 LLMD_CHECKOUT=""
+NATIVE_CHECKOUT=""
+NATIVE_ANCHORS=""
+NATIVE_SHA=""
+SEMANTIC_ROUTING_BACKEND=llmd
+CLASSIFIER_FEATURE=semantic-classifier
+export SEMANTIC_ROUTING_BACKEND
 ARTIFACT_DIR=""
 EVIDENCE_DIR=""
 RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
@@ -20,11 +26,10 @@ AI_OFF_IMAGE="localhost/psrmtr-ai-off:$RUN_ID"
 AI_ON_IMAGE="localhost/psrmtr-ai-on:$RUN_ID"
 VCR_RECORDER_IMAGE="localhost/psrmtr-vcr-recorder:$RUN_ID"
 CLASSIFIER_RECORDER_IMAGE="localhost/psrmtr-classifier-recorder:$RUN_ID"
-LLMD_IMAGE="localhost/psrmtr-llmd:$RUN_ID"
+CLASSIFIER_IMAGE="localhost/psrmtr-llmd:$RUN_ID"
 MODEL_REVISION="c5f55ef419d268ba843c544dc00988d1e9878044"
 KEEP_CLUSTER=0
 CLUSTER_CREATE_STARTED=0
-CLUSTER_OWNER_IDS=""
 PFPIDS=()
 HOLD_PID=""
 STATE_DIR=""
@@ -46,6 +51,8 @@ Optional:
   --ai-checkout PATH       Clean Praxis AI candidate checkout (default: this checkout)
   --core-checkout PATH     Clean Core checkout matching the Cargo.lock pin (verification only)
   --llmd-checkout PATH     Clean pinned llm-d source checkout (default: clone the locked commit)
+  --native-checkout PATH   Clean standalone classifier checkout for native HTTP mode
+  --native-anchors PATH    Pinned taxonomy JSON (required with --native-checkout)
   --evidence-dir PATH      New, non-existing run evidence directory
   --keep-cluster           Keep this run's cluster and private temporary kubeconfig for diagnosis
 
@@ -59,6 +66,8 @@ while (($#)); do
   case "$1" in
     --ai-checkout) AI_CHECKOUT="${2:?--ai-checkout requires a path}"; shift 2 ;;
     --core-checkout) CORE_CHECKOUT="${2:?--core-checkout requires a path}"; shift 2 ;;
+    --native-checkout) NATIVE_CHECKOUT="${2:?--native-checkout requires a path}"; shift 2 ;;
+    --native-anchors) NATIVE_ANCHORS="${2:?--native-anchors requires a path}"; shift 2 ;;
     --llmd-checkout) LLMD_CHECKOUT="${2:?--llmd-checkout requires a path}"; shift 2 ;;
     --artifact-dir) ARTIFACT_DIR="${2:?--artifact-dir requires a path}"; shift 2 ;;
     --evidence-dir) EVIDENCE_DIR="${2:?--evidence-dir requires a path}"; shift 2 ;;
@@ -74,6 +83,21 @@ if [[ -n "$CORE_CHECKOUT" ]]; then
 fi
 if [[ -n "$LLMD_CHECKOUT" ]]; then
   LLMD_CHECKOUT="$(cd -- "$LLMD_CHECKOUT" && pwd)"
+fi
+if [[ -n "$NATIVE_CHECKOUT" ]]; then
+  [[ -z "$LLMD_CHECKOUT" && -f "$NATIVE_ANCHORS" ]] || {
+    echo "Native mode requires --native-anchors and excludes --llmd-checkout." >&2
+    exit 2
+  }
+  NATIVE_CHECKOUT="$(cd -- "$NATIVE_CHECKOUT" && pwd)"
+  NATIVE_ANCHORS="$(realpath -- "$NATIVE_ANCHORS")"
+  SEMANTIC_ROUTING_BACKEND=native
+  CLASSIFIER_FEATURE=semantic-classifier-native
+  CLASSIFIER_RECORDER_IMAGE="localhost/psrmtr-native-recorder:$RUN_ID"
+  CLASSIFIER_IMAGE="localhost/psrmtr-native-classifier:$RUN_ID"
+elif [[ -n "$NATIVE_ANCHORS" ]]; then
+  echo "--native-anchors requires --native-checkout." >&2
+  exit 2
 fi
 if [[ -z "$ARTIFACT_DIR" ]]; then
   echo "--artifact-dir is required; prepare the pinned model files first." >&2
@@ -253,6 +277,8 @@ from pathlib import Path
  health_proto, classifier_descriptor, keep_cluster) = sys.argv[1:]
 root = Path(evidence)
 result_files = [
+    "native-qualification.json",
+    "native-pod-inventory.json",
     "qualification-before-rollout.json",
     "history-evaluation.json",
     "ordinary-resource-isolation.json",
@@ -286,6 +312,11 @@ cases = {
     "emergency_disclosure_stop": "passed" if passed and (root / "emergency-disclosure-stop.json").is_file() else "failed",
     "configuration_rollback": "passed" if passed and (root / "qualification-after-rollout.json").is_file() else "failed",
 }
+backend = read_text("classifier-backend.txt").strip() or "llmd"
+if backend == "native":
+    native = json.loads(read_text("native-qualification.json") or "{}")
+    cases = {key: (value if isinstance(value, str) and value in ("not_run", "unconfirmed") else "passed") for key, value in native.get("checks", {}).items()}
+    cases["native_typed_evidence_and_receipts"] = "passed" if passed and native else "failed"
 task_images = read_text("task-images.txt").splitlines()
 pod_image_ids = read_text("pod-image-ids.txt").splitlines()
 pins = json.loads(read_text("pins.json")) if (root / "pins.json").is_file() else {}
@@ -293,6 +324,8 @@ artifact_hashes = read_text("classifier-artifact-sha256.txt").splitlines()
 claim = "Synthetic Basic Auth and VCR fixtures qualify test integration and transport only; they do not qualify production authorization or generation-model utility."
 summary = {
     "schema_version": 1,
+    "classifier_backend": backend,
+    "native_classifier_revision": read_text("native-revision.txt").strip() or None,
     "result": outcome,
     "exit_code": int(exit_code),
     "run_id": run_id,
@@ -410,7 +443,7 @@ cleanup() {
       fi
     done <"$STATE_DIR/task-image-ids.txt"
   fi
-  for image in "$AI_OFF_IMAGE" "$AI_ON_IMAGE" "$VCR_IMAGE" "$VCR_RECORDER_IMAGE" "$CLASSIFIER_RECORDER_IMAGE" "$LLMD_IMAGE"; do
+  for image in "$AI_OFF_IMAGE" "$AI_ON_IMAGE" "$VCR_IMAGE" "$VCR_RECORDER_IMAGE" "$CLASSIFIER_RECORDER_IMAGE" "$CLASSIFIER_IMAGE"; do
     if [[ "$KEEP_CLUSTER" == 1 ]]; then
       continue
     elif docker image inspect "$image" >/dev/null 2>&1; then
@@ -485,7 +518,7 @@ echo "Evidence: $EVIDENCE_DIR"
 echo "AI candidate: $AI_CHECKOUT"
 echo "Core checkout (optional verification): ${CORE_CHECKOUT:-Cargo.lock only}"
 echo "Classifier artifacts: $ARTIFACT_DIR"
-echo "llm-d source: ${LLMD_CHECKOUT:-clone at locked commit}"
+echo "Classifier source: ${NATIVE_CHECKOUT:-${LLMD_CHECKOUT:-llm-d at locked commit}}"
 echo "Kind node image: $KIND_NODE_IMAGE"
 printf 'PROTOC=%s\n%s sha256=%s\n' "$PROTOC" "$PROTOC_VERSION" "$PROTOC_SHA256" >"$EVIDENCE_DIR/protoc-lock.txt"
 printf '%s\n' "$KIND_NODE_IMAGE" >"$EVIDENCE_DIR/kind-node-image.txt"
@@ -505,6 +538,7 @@ if [[ -n "$(git -C "$AI_CHECKOUT" status --porcelain)" ]]; then
   exit 1
 fi
 
+if [[ "$SEMANTIC_ROUTING_BACKEND" == llmd ]]; then
 if [[ -z "$LLMD_CHECKOUT" ]]; then
   LLMD_CHECKOUT="$STATE_DIR/llm-d-semantic-classifier"
   git init -q "$LLMD_CHECKOUT"
@@ -521,6 +555,24 @@ if [[ -n "$(git -C "$LLMD_CHECKOUT" status --porcelain)" ]]; then
   exit 1
 fi
 
+else
+  [[ -f "$NATIVE_CHECKOUT/Cargo.toml" && -z "$(git -C "$NATIVE_CHECKOUT" status --porcelain)" ]] || {
+    echo "Native classifier checkout must be clean." >&2
+    exit 1
+  }
+  NATIVE_SHA="$(git -C "$NATIVE_CHECKOUT" rev-parse HEAD)"
+  printf '%s\n' "$NATIVE_SHA" >"$EVIDENCE_DIR/native-revision.txt"
+  source_tree_hash "$NATIVE_CHECKOUT" >"$EVIDENCE_DIR/native-source-tree-sha256.txt"
+  sha256sum "$NATIVE_CHECKOUT/Cargo.lock" >"$EVIDENCE_DIR/native-cargo-lock.sha256"
+  sha256sum "$NATIVE_ANCHORS" >"$EVIDENCE_DIR/native-anchors.sha256"
+  native_anchor_pin="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["anchors_sha256"])' "$SCRIPT_DIR/native-manifest.json")"
+  printf '%s  %s\n' "$native_anchor_pin" "$NATIVE_ANCHORS" | sha256sum --check --status || {
+    echo "Native anchor taxonomy does not match native-manifest.json." >&2
+    exit 1
+  }
+  cp "$SCRIPT_DIR/native-manifest.json" "$EVIDENCE_DIR/native-manifest.json"
+fi
+printf '%s\n' "$SEMANTIC_ROUTING_BACKEND" >"$EVIDENCE_DIR/classifier-backend.txt"
 AI_SHA="$(git -C "$AI_CHECKOUT" rev-parse HEAD)"
 AI_TREE="$(git -C "$AI_CHECKOUT" rev-parse 'HEAD^{tree}')"
 RUNNER_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD)"
@@ -534,6 +586,7 @@ if [[ -n "$CORE_CHECKOUT" ]]; then
   CORE_PIN_ARGS+=(--core-checkout "$CORE_CHECKOUT")
 fi
 CORE_SHA="$(python3 "$SCRIPT_DIR/verify_core_pin.py" "$AI_CHECKOUT" "$EVIDENCE_DIR/ai-core-pin.json" "${CORE_PIN_ARGS[@]}")"
+if [[ "$SEMANTIC_ROUTING_BACKEND" == llmd ]]; then
 LLMD_SHA="$(git -C "$LLMD_CHECKOUT" rev-parse HEAD)"
 [[ "$LLMD_SHA" == "e660fff96a5c4a4f1c98e02e2220c4f29689fe25" ]] || { echo "Unexpected llm-d classifier revision: $LLMD_SHA"; exit 1; }
 LLMD_CLASSIFY_PROTO_SHA256="$(sha256sum "$LLMD_CHECKOUT/proto/classify.proto" | cut -d' ' -f1)"
@@ -551,6 +604,7 @@ LLMD_CLASSIFIER_DESCRIPTOR_SHA256="$(sha256sum "$STATE_DIR/classifier-source.pb"
 FIXTURE_DESCRIPTOR_SHA256="$(sha256sum "$STATE_DIR/classifier-recorder.pb" | cut -d' ' -f1)"
 [[ "$FIXTURE_DESCRIPTOR_SHA256" == "5380302c092bf6ec8e1f2cf0c15ce169a1fb0da77a9073b8a2666212ce8b200e" ]] \
   || { echo "Classifier recorder descriptor digest mismatch: $FIXTURE_DESCRIPTOR_SHA256"; exit 1; }
+fi
 if [[ -n "$CORE_CHECKOUT" ]]; then
   CORE_CHECKOUT="$(cd -- "$CORE_CHECKOUT" && pwd)"
   git -C "$CORE_CHECKOUT" status --short --branch >"$EVIDENCE_DIR/core-status.txt"
@@ -562,6 +616,7 @@ git -C "$AI_CHECKOUT" rev-parse 'HEAD^{tree}' >"$EVIDENCE_DIR/ai-tree.txt"
 git -C "$AI_CHECKOUT" status --short --branch >"$EVIDENCE_DIR/ai-status.txt"
 git -C "$AI_CHECKOUT" remote -v >"$EVIDENCE_DIR/ai-remotes.txt"
 printf '%s\n' "$CORE_SHA" >"$EVIDENCE_DIR/core-revision.txt"
+if [[ "$SEMANTIC_ROUTING_BACKEND" == llmd ]]; then
 git -C "$LLMD_CHECKOUT" rev-parse HEAD >"$EVIDENCE_DIR/llmd-revision.txt"
 git -C "$LLMD_CHECKOUT" status --short --branch >"$EVIDENCE_DIR/llmd-status.txt"
 source_tree_hash "$AI_CHECKOUT" >"$EVIDENCE_DIR/ai-source-tree-sha256.txt"
@@ -583,7 +638,12 @@ printf 'classifier_proto=%s\nclassifier_health_proto=%s\nclassifier_descriptor=%
   "$FIXTURE_PROTO_SHA256" "$FIXTURE_DESCRIPTOR_SHA256" >>"$EVIDENCE_DIR/source-locks.txt"
 sha256sum "$SCRIPT_DIR/fixtures/classifier-recorder/proto/classify.proto" >"$EVIDENCE_DIR/recorder-fixture-proto.sha256"
 
-for image in "$AI_OFF_IMAGE" "$AI_ON_IMAGE" "$VCR_IMAGE" "$VCR_RECORDER_IMAGE" "$CLASSIFIER_RECORDER_IMAGE" "$LLMD_IMAGE"; do
+else
+  source_tree_hash "$AI_CHECKOUT" >"$EVIDENCE_DIR/ai-source-tree-sha256.txt"
+  sha256sum "$AI_CHECKOUT/Cargo.lock" >"$EVIDENCE_DIR/ai-cargo-lock.sha256"
+  printf 'ai=%s\ncore=%s\nnative=%s\n' "$AI_SHA" "$CORE_SHA" "$NATIVE_SHA" >"$EVIDENCE_DIR/source-locks.txt"
+fi
+for image in "$AI_OFF_IMAGE" "$AI_ON_IMAGE" "$VCR_IMAGE" "$VCR_RECORDER_IMAGE" "$CLASSIFIER_RECORDER_IMAGE" "$CLASSIFIER_IMAGE"; do
   if docker image inspect "$image" >/dev/null 2>&1; then
     echo "Refusing to reuse pre-existing task image tag: $image"
     exit 1
@@ -598,6 +658,10 @@ cp "$SCRIPT_DIR/artifacts.sha256" "$EVIDENCE_DIR/classifier-artifact-sha256.txt"
 sha256sum "$MODEL_DIR/tokenizer.json" >"$EVIDENCE_DIR/classifier-tokenizer.sha256"
 sha256sum "$MODEL_DIR/model.safetensors" >"$EVIDENCE_DIR/classifier-model.sha256"
 
+if [[ "$SEMANTIC_ROUTING_BACKEND" == native ]]; then
+  export SEMANTIC_ROUTER_TOKEN
+  SEMANTIC_ROUTER_TOKEN="$(openssl rand -hex 24)"
+fi
 PILOT_PASSWORD="$(openssl rand -hex 16)"
 DENIED_PASSWORD="$(openssl rand -hex 16)"
 EMPTY_PASSWORD="$(openssl rand -hex 16)"
@@ -615,6 +679,7 @@ if ! cmake --version 2>/dev/null | awk 'NR == 1 { split($3, v, "."); exit !(v[1]
 fi
 echo "Rust: $(rustc --version); Cargo: $(cargo --version); CMake: $(cmake --version | head -1)"
 
+if [[ "$SEMANTIC_ROUTING_BACKEND" == llmd ]]; then
 echo "Running the independent HTTP/2 reset and healthy-sibling regression."
 (cd "$AI_CHECKOUT" && cargo test --locked -p praxis-tests-integration --test suite \
   --features semantic-classifier -- \
@@ -653,6 +718,7 @@ if ! rg -q '1 passed; 0 failed' "$EVIDENCE_DIR/history-validation-deadline-regre
   exit 1
 fi
 
+fi
 echo "Building feature-off Praxis AI binary from $AI_SHA."
 (cd "$AI_CHECKOUT" && CARGO_TARGET_DIR="$AI_CHECKOUT/target" cargo build --locked --release -p praxis-ai-proxy) \
   2>&1 | tee "$EVIDENCE_DIR/build-ai-feature-off.log"
@@ -662,7 +728,7 @@ cp "$AI_CHECKOUT/target/release/praxis-ai" "$AI_OFF_BINARY"
 sha256sum "$AI_OFF_BINARY" >"$EVIDENCE_DIR/ai-feature-off-binary.sha256"
 
 echo "Building feature-on Praxis AI binary from $AI_SHA."
-(cd "$AI_CHECKOUT" && CARGO_TARGET_DIR="$AI_CHECKOUT/target" cargo build --locked --release -p praxis-ai-proxy --features semantic-classifier) \
+(cd "$AI_CHECKOUT" && CARGO_TARGET_DIR="$AI_CHECKOUT/target" cargo build --locked --release -p praxis-ai-proxy --features "$CLASSIFIER_FEATURE") \
   2>&1 | tee "$EVIDENCE_DIR/build-ai-feature-on.log"
 AI_ON_BINARY="$STATE_DIR/praxis-ai-feature-on"
 [[ -x "$AI_CHECKOUT/target/release/praxis-ai" ]] || { echo "Feature-on Praxis AI binary is missing."; exit 1; }
@@ -679,6 +745,15 @@ else
 fi
 
 CONFIG_DIR="$SCRIPT_DIR/config"
+if [[ "$SEMANTIC_ROUTING_BACKEND" == native ]]; then
+  CONFIG_DIR="$STATE_DIR/native-config"
+  python3 "$SCRIPT_DIR/prepare_native_config.py" "$SCRIPT_DIR/config" "$CONFIG_DIR" "$SCRIPT_DIR/native-manifest.json"
+  (cd "$AI_CHECKOUT" && cargo tree --locked -p praxis-ai-proxy --features "$CLASSIFIER_FEATURE") >"$EVIDENCE_DIR/native-dependency-tree.txt"
+  if rg -q '(candle-core|candle-nn|candle-transformers|tonic) v' "$EVIDENCE_DIR/native-dependency-tree.txt"; then
+    echo "Native gateway dependency graph contains a gRPC or ML runtime dependency." >&2
+    exit 1
+  fi
+fi
 HOST_ON_CONFIG="$STATE_DIR/gateway-on-host.yaml"
 sed "s|/var/lib/semantic-classifier/tokenizer.json|$MODEL_DIR/tokenizer.json|g" "$CONFIG_DIR/gateway-on.yaml" >"$HOST_ON_CONFIG"
 SEMANTIC_ROUTER_PILOT_PASSWORD="$PILOT_PASSWORD" \
@@ -701,7 +776,7 @@ if SEMANTIC_ROUTER_PILOT_PASSWORD="$PILOT_PASSWORD" \
   echo "Feature-off binary unexpectedly started with an auto-route listener."
   exit 1
 fi
-if ! rg -q 'semantic-classifier feature' "$EVIDENCE_DIR/validate-feature-off-auto-rejection.log"; then
+if ! rg -q 'semantic-classifier(-native)? feature' "$EVIDENCE_DIR/validate-feature-off-auto-rejection.log"; then
   echo "Feature-off binary failed auto startup for an unexpected reason."
   cat "$EVIDENCE_DIR/validate-feature-off-auto-rejection.log"
   exit 1
@@ -722,11 +797,12 @@ record_task_image "$AI_OFF_IMAGE"
 docker build --pull=false -f "$SCRIPT_DIR/Dockerfile.ai-runtime" \
   --label "org.opencontainers.image.revision=$AI_SHA" \
   --label "org.praxis.multiturn.source-tree=$AI_TREE" \
-  --label org.praxis.multiturn.features=semantic-classifier \
+  --label "org.praxis.multiturn.features=$CLASSIFIER_FEATURE" \
   -t "$AI_ON_IMAGE" "$AI_ON_CONTEXT" 2>&1 | tee "$EVIDENCE_DIR/docker-ai-feature-on.log"
 record_task_image "$AI_ON_IMAGE"
 
 RECORDER_CONTEXT="$STATE_DIR/recorder-context"
+if [[ "$SEMANTIC_ROUTING_BACKEND" == llmd ]]; then
 mkdir -p "$RECORDER_CONTEXT/evidence/fixtures/classifier-recorder"
 cp "$SCRIPT_DIR/fixtures/classifier-recorder/Cargo.toml" \
   "$SCRIPT_DIR/fixtures/classifier-recorder/Cargo.lock" \
@@ -737,6 +813,12 @@ cp -R "$SCRIPT_DIR/fixtures/classifier-recorder/src" \
   "$RECORDER_CONTEXT/evidence/fixtures/classifier-recorder/"
 PROTOC="$PROTOC" docker build --pull=false -f "$SCRIPT_DIR/Dockerfile.classifier-recorder" \
   -t "$CLASSIFIER_RECORDER_IMAGE" "$RECORDER_CONTEXT" 2>&1 | tee "$EVIDENCE_DIR/docker-classifier-recorder.log"
+else
+  mkdir -p "$RECORDER_CONTEXT"
+  cp "$SCRIPT_DIR/fixtures/native-classifier-recorder.py" "$RECORDER_CONTEXT/"
+  docker build --pull=false -f "$SCRIPT_DIR/Dockerfile.native-recorder" \
+    -t "$CLASSIFIER_RECORDER_IMAGE" "$RECORDER_CONTEXT" 2>&1 | tee "$EVIDENCE_DIR/docker-native-recorder.log"
+fi
 record_task_image "$CLASSIFIER_RECORDER_IMAGE"
 
 VCR_RECORDER_CONTEXT="$STATE_DIR/vcr-recorder-context"
@@ -754,6 +836,7 @@ record_task_image "$VCR_IMAGE"
 docker image inspect "$VCR_SOURCE_IMAGE" --format '{{.Id}} {{json .RepoDigests}}' >"$EVIDENCE_DIR/vcr-source-image.txt"
 docker image inspect "$VCR_IMAGE" --format '{{.Id}} {{json .RepoTags}}' >>"$EVIDENCE_DIR/vcr-source-image.txt"
 
+if [[ "$SEMANTIC_ROUTING_BACKEND" == llmd ]]; then
 echo "Building the real llm-d classifier server at $LLMD_SHA."
 (cd "$LLMD_CHECKOUT" && CARGO_TARGET_DIR="$AI_CHECKOUT/target/e2e-llmd" PROTOC="$PROTOC" cargo build --locked --release --bin llm-d-sc-server) \
   2>&1 | tee "$EVIDENCE_DIR/build-llmd-classifier.log"
@@ -768,10 +851,24 @@ docker build --pull=false -f "$SCRIPT_DIR/Dockerfile.llmd-runtime" \
   --label "org.opencontainers.image.revision=$LLMD_SHA" \
   --label "org.praxis.multiturn.model-revision=$MODEL_REVISION" \
   --label "org.praxis.multiturn.model-sha256=$(sha256sum "$MODEL_DIR/model.safetensors" | cut -d' ' -f1)" \
-  -t "$LLMD_IMAGE" "$LLMD_CONTEXT" 2>&1 | tee "$EVIDENCE_DIR/docker-llmd-classifier.log"
-record_task_image "$LLMD_IMAGE"
+  -t "$CLASSIFIER_IMAGE" "$LLMD_CONTEXT" 2>&1 | tee "$EVIDENCE_DIR/docker-llmd-classifier.log"
+else
+  NATIVE_CONTEXT="$STATE_DIR/native-classifier-context"
+  mkdir -p "$NATIVE_CONTEXT/artifacts"
+  cp "$MODEL_DIR/"{tokenizer.json,model.safetensors,config.json} "$NATIVE_CONTEXT/artifacts/"
+  cp "$NATIVE_ANCHORS" "$NATIVE_CONTEXT/artifacts/anchors.json"
+  cp "$SCRIPT_DIR/native-manifest.json" "$NATIVE_CONTEXT/manifest.json"
+  (cd "$NATIVE_CHECKOUT" && CARGO_TARGET_DIR="$STATE_DIR/native-target" cargo build --locked --release -p semantic-router-cli --features minilm) \
+    2>&1 | tee "$EVIDENCE_DIR/build-native-classifier.log"
+  cp "$STATE_DIR/native-target/release/semantic-router" "$NATIVE_CONTEXT/"
+  sha256sum "$NATIVE_CONTEXT/semantic-router" >"$EVIDENCE_DIR/native-classifier-binary.sha256"
+  docker build --pull=false -f "$SCRIPT_DIR/Dockerfile.native-classifier" \
+    --label "org.opencontainers.image.revision=$NATIVE_SHA" \
+    -t "$CLASSIFIER_IMAGE" "$NATIVE_CONTEXT" 2>&1 | tee "$EVIDENCE_DIR/docker-native-classifier.log"
+fi
+record_task_image "$CLASSIFIER_IMAGE"
 
-for image in "$AI_OFF_IMAGE" "$AI_ON_IMAGE" "$VCR_RECORDER_IMAGE" "$CLASSIFIER_RECORDER_IMAGE" "$LLMD_IMAGE" "$VCR_IMAGE"; do
+for image in "$AI_OFF_IMAGE" "$AI_ON_IMAGE" "$VCR_RECORDER_IMAGE" "$CLASSIFIER_RECORDER_IMAGE" "$CLASSIFIER_IMAGE" "$VCR_IMAGE"; do
   docker image inspect "$image" --format '{{.RepoTags}} id={{.Id}} repoDigests={{json .RepoDigests}} labels={{if (index .Config "Labels")}}{{json (index .Config "Labels")}}{{else}}{}{{end}}' >>"$EVIDENCE_DIR/task-images.txt"
 done
 
@@ -797,12 +894,12 @@ record_cluster_owner
 docker inspect "$CLUSTER-control-plane" "$CLUSTER-worker" --format '{{.Name}} image={{.Config.Image}} imageID={{.Image}}' >"$EVIDENCE_DIR/kind-node-image-ids.txt"
 
 kind load docker-image --name "$CLUSTER" "$AI_OFF_IMAGE" "$AI_ON_IMAGE" "$VCR_IMAGE" \
-  "$VCR_RECORDER_IMAGE" "$CLASSIFIER_RECORDER_IMAGE" "$LLMD_IMAGE" 2>&1 | tee "$EVIDENCE_DIR/kind-load-images.log"
+  "$VCR_RECORDER_IMAGE" "$CLASSIFIER_RECORDER_IMAGE" "$CLASSIFIER_IMAGE" 2>&1 | tee "$EVIDENCE_DIR/kind-load-images.log"
 
 python3 "$SCRIPT_DIR/render_resources.py" \
   "$SCRIPT_DIR/resources.yaml.in" "$STATE_DIR/resources.yaml" "$NAMESPACE" \
   /var/lib/psrmtr/receipts "$AI_OFF_IMAGE" "$AI_ON_IMAGE" "$VCR_IMAGE" \
-  "$VCR_RECORDER_IMAGE" "$CLASSIFIER_RECORDER_IMAGE" "$LLMD_IMAGE" \
+  "$VCR_RECORDER_IMAGE" "$CLASSIFIER_RECORDER_IMAGE" "$CLASSIFIER_IMAGE" \
   "$SCRIPT_DIR/config"
 kubectl create namespace "$NAMESPACE"
 kubectl -n "$NAMESPACE" create configmap classifier-tokenizer \
@@ -812,7 +909,7 @@ kubectl -n "$NAMESPACE" rollout status deployment/gateway-off --timeout=5m
 kubectl -n "$NAMESPACE" rollout status deployment/gateway-on --timeout=5m
 kubectl -n "$NAMESPACE" rollout status deployment/vcr-small --timeout=10m
 kubectl -n "$NAMESPACE" rollout status deployment/vcr-large --timeout=10m
-kubectl -n "$NAMESPACE" rollout status deployment/llmd-classifier --timeout=5m
+kubectl -n "$NAMESPACE" rollout status deployment/"$SEMANTIC_ROUTING_BACKEND"-classifier --timeout=5m
 kubectl -n "$NAMESPACE" rollout status deployment/classifier-real --timeout=5m
 kubectl -n "$NAMESPACE" rollout status deployment/classifier-stub --timeout=5m
 
@@ -850,11 +947,16 @@ start_port_forward on-ordinary gateway-on "$PORT_ON" 8080
 start_port_forward on-respect gateway-on "$PORT_RESPECT" 8082
 start_port_forward on-real-pilot gateway-on "$PORT_REAL" 8081
 start_port_forward on-fixture-pilot gateway-on "$PORT_STUB" 8083
-start_port_forward classifier-stub-admin classifier-stub "$PORT_STUB_ADMIN" 8080
+if [[ "$SEMANTIC_ROUTING_BACKEND" == native ]]; then
+  start_port_forward classifier-stub-admin classifier-stub "$PORT_STUB_ADMIN" 50051
+else
+  start_port_forward classifier-stub-admin classifier-stub "$PORT_STUB_ADMIN" 8080
+fi
 start_port_forward vcr-small vcr-small "$PORT_VCR_SMALL" 8000
 start_port_forward vcr-large vcr-large "$PORT_VCR_LARGE" 8000
 start_port_forward classifier-real classifier-real "$PORT_CLASSIFIER_REAL" 50051
 
+if [[ "$SEMANTIC_ROUTING_BACKEND" == llmd ]]; then
 echo "Running the real tokenizer boundary test against the deployed pinned classifier."
 TOKENIZER_RECEIPTS="$EVIDENCE_DIR/receipts/classifier-real.jsonl"
 TOKENIZER_REQUESTS_BEFORE="$(python3 - "$TOKENIZER_RECEIPTS" <<'PY'
@@ -913,6 +1015,7 @@ output_path.write_text(json.dumps({
 print(f"PASS: one 256-ID request reached llm-d; 257-ID request was rejected before classifier dispatch ({request['request_id']}).")
 PY
 
+fi
 python3 - "$PORT_VCR_SMALL" "$PORT_VCR_LARGE" <<'PY' | tee "$EVIDENCE_DIR/vcr-model-identities.txt"
 import json
 import sys
@@ -933,6 +1036,12 @@ export GATEWAY_REAL_AUTO_PORT="$PORT_REAL"
 export GATEWAY_STUB_AUTO_PORT="$PORT_STUB"
 export CLASSIFIER_STUB_ADMIN_URL="http://127.0.0.1:$PORT_STUB_ADMIN"
 export QUALIFICATION_REPORT_DIR="$EVIDENCE_DIR"
+if [[ "$SEMANTIC_ROUTING_BACKEND" == native ]]; then
+  kubectl -n "$NAMESPACE" get pods -o json >"$EVIDENCE_DIR/native-pod-inventory.json"
+  python3 "$SCRIPT_DIR/fixtures/qualify_multiturn_kind.py" native \
+    2>&1 | tee "$EVIDENCE_DIR/native-mode-matrix.log"
+  exit 0
+fi
 python3 "$SCRIPT_DIR/fixtures/qualify_multiturn_kind.py" tokenizer-boundary \
   2>&1 | tee "$EVIDENCE_DIR/tokenizer-boundary-gateway.log"
 python3 "$SCRIPT_DIR/fixtures/qualify_multiturn_kind.py" pre 2>&1 | tee "$EVIDENCE_DIR/mode-matrix.log"

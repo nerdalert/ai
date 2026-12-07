@@ -90,6 +90,12 @@ struct RunArgs {
     /// Optional clean llm-d checkout at the locked revision; the runner fetches it by default.
     #[arg(long)]
     llmd_checkout: Option<PathBuf>,
+    /// Clean standalone classifier checkout. Selects native HTTP qualification.
+    #[arg(long, requires = "native_anchors", conflicts_with = "llmd_checkout")]
+    native_checkout: Option<PathBuf>,
+    /// Pinned taxonomy JSON used as classifier model data.
+    #[arg(long, requires = "native_checkout")]
+    native_anchors: Option<PathBuf>,
     /// Keep the task-owned cluster, local task images, and private kubeconfig for diagnosis.
     #[arg(long)]
     keep_cluster: bool,
@@ -240,10 +246,14 @@ fn verify_required_assets(e2e: &Path) -> Result<(), String> {
         "Dockerfile.ai-runtime",
         "Dockerfile.classifier-recorder",
         "Dockerfile.llmd-runtime",
+        "Dockerfile.native-classifier",
+        "Dockerfile.native-recorder",
         "Dockerfile.vcr-recorder",
         "render_resources.py",
         "verify_core_pin.py",
         "prepare_artifacts.py",
+        "prepare_native_config.py",
+        "native-manifest.json",
         "README.md",
         "resources.yaml.in",
         "config/gateway-off.yaml",
@@ -256,6 +266,7 @@ fn verify_required_assets(e2e: &Path) -> Result<(), String> {
         "fixtures/qualify_multiturn_gateway.py",
         "fixtures/qualify_multiturn_kind.py",
         "fixtures/vcr-recording-proxy.py",
+        "fixtures/native-classifier-recorder.py",
     ] {
         let path = e2e.join(relative);
         if !path.is_file() {
@@ -445,6 +456,12 @@ fn run_kind(repository: &Path, args: RunArgs) -> Result<(), String> {
     }
     if let Some(llmd_checkout) = args.llmd_checkout {
         command.arg("--llmd-checkout").arg(llmd_checkout);
+    }
+    if let Some(checkout) = args.native_checkout {
+        command.arg("--native-checkout").arg(checkout);
+    }
+    if let Some(anchors) = args.native_anchors {
+        command.arg("--native-anchors").arg(anchors);
     }
     if args.keep_cluster {
         command.arg("--keep-cluster");

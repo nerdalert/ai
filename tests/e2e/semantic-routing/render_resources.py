@@ -11,6 +11,41 @@ import sys
 from pathlib import Path
 
 
+def native_template(template: str) -> str:
+    """Replace only the classifier deployments; preserve Gateway and backend fixtures."""
+    docs = []
+    for doc in template.split("\n---\n"):
+        if "\n  name: llmd-classifier\n" in doc:
+            doc = doc.replace("llmd-classifier", "native-classifier").replace("__LLMD_IMAGE__", "__NATIVE_IMAGE__")
+            doc = doc.replace("            - {name: LLM_D_SC_LISTEN, value: \"0.0.0.0:50051\"}\n"
+                              "            - {name: LLM_D_SC_MODEL_DIR, value: /models}\n"
+                              "            - {name: LLM_D_SC_CLASSIFIER, value: complexity}",
+                              "            - name: SEMANTIC_ROUTER_TOKEN\n"
+                              "              valueFrom:\n"
+                              "                secretKeyRef: {name: gateway-test-credentials, key: SEMANTIC_ROUTER_TOKEN}")
+            doc = doc.replace("grpc", "http").replace("50051", "8788")
+        if "\n  name: classifier-real\n" in doc or "\n  name: classifier-stub\n" in doc:
+            doc = "\n".join(line for line in doc.split("\n") if not any(
+                name in line for name in ("CLASSIFIER_LISTEN,", "CLASSIFIER_ADMIN_LISTEN,", "CLASSIFIER_MODE,", "containerPort: 8080", "port: 8080")
+            ))
+            doc = doc.replace("grpc-recorder", "http-recorder").replace("port: admin", "port: http").replace("grpc", "http")
+            doc = doc.replace("CLASSIFIER_UPSTREAM, value: \"http://llmd-classifier:50051\"",
+                              "NATIVE_CLASSIFIER_UPSTREAM, value: \"http://native-classifier:8788\"")
+            if "\n  name: classifier-stub\n" in doc and "\nkind: Deployment\n" in doc:
+                doc = doc.replace("          env:", "          env:\n"
+                                  "            - {name: NATIVE_CLASSIFIER_UPSTREAM, value: \"http://native-classifier:8788\"}\n"
+                                  "            - {name: NATIVE_CLASSIFIER_STUB, value: \"true\"}")
+            doc = doc.replace("            - {name: CLASSIFIER_RECEIPTS",
+                              "            - name: SEMANTIC_ROUTER_TOKEN\n"
+                              "              valueFrom:\n"
+                              "                secretKeyRef: {name: gateway-test-credentials, key: SEMANTIC_ROUTER_TOKEN}\n"
+                              "            - {name: CLASSIFIER_RECEIPTS")
+        if "\nkind: Secret\n" in doc:
+            doc = doc.rstrip() + '\n  SEMANTIC_ROUTER_TOKEN: "__NATIVE_TOKEN_B64__"\n'
+        docs.append(doc)
+    return "\n---\n".join(docs)
+
+
 def main() -> None:
     if len(sys.argv) != 12:
         raise SystemExit(
@@ -63,6 +98,11 @@ def main() -> None:
         ).decode(),
     }
     rendered = Path(template_path).read_text(encoding="utf-8")
+    if os.environ.get("SEMANTIC_ROUTING_BACKEND") == "native":
+        rendered = native_template(rendered)
+        replacements.pop("__LLMD_IMAGE__")
+        replacements["__NATIVE_IMAGE__"] = llmd_image
+        replacements["__NATIVE_TOKEN_B64__"] = base64.b64encode(os.environ["SEMANTIC_ROUTER_TOKEN"].encode()).decode()
     for marker, value in config_data.items():
         rendered = rendered.replace(marker, "\n".join("    " + line for line in value.splitlines()))
     for marker, value in replacements.items():

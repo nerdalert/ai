@@ -18,3 +18,6 @@ pub use model_selection::{
 };
 pub use model_to_header::ModelToHeaderFilter;
 pub use model_to_provider::ModelToProviderFilter;
+
+#[cfg(feature = "semantic-classifier-native")]
+mod native_classifier;

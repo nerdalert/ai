@@ -173,3 +173,37 @@ SEMANTIC_CLASSIFIER_TOKENIZER_PATH=/var/tmp/praxis-semantic-routing-artifacts/to
 
 The full Kind command rebuilds the feature-off and feature-on gateway images
 from the selected AI source and verifies the Core revision in `Cargo.lock`.
+
+## Native classifier lane
+
+The model-selection filter keeps one policy for both classifier transports.
+Build with `semantic-classifier-native` for HTTP only. The existing
+`semantic-classifier` feature adds the optional llm-d transport. An ordinary
+listener or `respect_client` uses neither service. For admin-enabled
+`auto_route`, a classifier with no backend or legacy endpoint selects native.
+Set `artifact_sha256`, `token_env` and the verified tokenizer, and bind the
+filter's `outbound_chain` to the approved HTTP classifier cluster. Supply a
+service bearer token through the named environment variable. `backend: llmd`
+requires an approved gRPC endpoint. Legacy endpoint-only settings keep their
+llm-d meaning. Switching backend requires a configuration change.
+
+Use the same xtask with a clean standalone classifier revision and the
+taxonomy JSON pinned by `native-manifest.json`:
+
+```sh
+PROTOC=/path/to/pinned/protoc cargo xtask e2e semantic-routing run \
+  --artifact-dir /path/to/pinned/complexity-artifacts \
+  --core-checkout /path/to/locked/praxis \
+  --native-checkout /path/to/clean/standalone-router \
+  --native-anchors /path/to/pinned/complexity.json \
+  --evidence-dir /path/to/new/native-kind-run
+```
+
+The fixture generates separate Core outbound HTTP chains for the pinned MiniLM
+service and the failure recorder. Native builds don't fetch or run an llm-d
+service. The native run checks cluster inventory, explicit-model requests,
+authorization, disclosure, model eligibility, largest history rejection,
+typed timeout and error behavior, ordered history, backend model and output
+cap, and progressive SSE. The optional llm-d lane retains its own rollback
+and cancellation tests. Joined native cancellation and endpoint accounting
+require a separate explicit verdict.

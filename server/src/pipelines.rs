@@ -442,6 +442,15 @@ fn validate_auto_model_selection_pipeline(
         );
     }
 
+    if let Some(classifier) = filter_config_value(selection, "semantic").and_then(|policy| policy.get("classifier")) {
+        let backend = classifier.get("backend").and_then(serde_yaml::Value::as_str);
+        let legacy_endpoint = classifier.get("endpoint").and_then(serde_yaml::Value::as_str);
+        let native = backend == Some("native") || backend.is_none() && legacy_endpoint.is_none_or(str::is_empty);
+        if native && filter_config_value(selection, "outbound_chain").is_none() {
+            return Err(format!("listener '{listener_name}': native model_selection requires outbound_chain").into());
+        }
+    }
+
     let selection_header = filter_config_value(selection, "header")
         .and_then(serde_yaml::Value::as_str)
         .unwrap_or("X-Gateway-Model-Name");

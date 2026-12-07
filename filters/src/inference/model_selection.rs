@@ -242,14 +242,31 @@ struct ValidatedSemanticPolicy {
     expected_taxonomy_revision: String,
 }
 
+/// Classifier protocol selected by the deployment.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ClassifierBackend {
+    /// Standalone Praxis HTTP classifier.
+    Native,
+    /// Optional llm-d gRPC classifier.
+    Llmd,
+}
+
 /// Classifier transport limits and exact artifact revisions accepted by the
 /// gateway. This configuration remains parseable in feature-off builds so an
 /// unsupported auto-route deployment fails during startup.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SemanticClassifierConfig {
+    /// Backend override. A legacy explicit gRPC endpoint still selects llm-d.
+    pub(crate) backend: Option<ClassifierBackend>,
     /// Internal gRPC endpoint approved by deployment policy.
+    #[serde(default)]
     pub(crate) endpoint: String,
+    /// Content digest reported by the native classifier.
+    pub(crate) artifact_sha256: Option<String>,
+    /// Environment variable containing the native service bearer token.
+    pub(crate) token_env: Option<String>,
     /// Per-call timeout in milliseconds.
     pub(crate) timeout_ms: u64,
     /// Maximum concurrent classifier calls.
@@ -274,6 +291,17 @@ pub(crate) struct SemanticClassifierConfig {
     pub(crate) taxonomy_revision: String,
 }
 
+impl SemanticClassifierConfig {
+    /// Preserve the meaning of an explicitly configured legacy gRPC URL.
+    fn backend(&self) -> ClassifierBackend {
+        self.backend.unwrap_or(if self.endpoint.is_empty() {
+            ClassifierBackend::Native
+        } else {
+            ClassifierBackend::Llmd
+        })
+    }
+}
+
 /// Default BBR model stamp shared with the pool router.
 fn default_header() -> String {
     "X-Gateway-Model-Name".to_owned()
@@ -287,6 +315,16 @@ pub trait SemanticModelSelector: Send + Sync {
     /// Admit, preflight, and classify under one deadline; return versioned
     /// evidence only. The gateway applies all model policy.
     async fn classify(&self, request_id: &str, context: &str) -> Result<SemanticEvidence, ClassifierFailure>;
+
+    /// Classify using the active filter's configured outbound chain when needed.
+    async fn classify_with_outbound(
+        &self,
+        request_id: &str,
+        context: &str,
+        _outbound: Option<praxis_filter::OutboundHttpClient>,
+    ) -> Result<SemanticEvidence, ClassifierFailure> {
+        self.classify(request_id, context).await
+    }
 }
 
 /// Applies explicit-model or experimental automatic routing intent.
@@ -331,6 +369,8 @@ pub struct ModelSelectionFilter {
     header: HeaderName,
     /// Shared implementation supplied by the semantic-routing integration.
     selector: Option<Arc<dyn SemanticModelSelector>>,
+    /// Whether this selector uses the Core-bound HTTP chain.
+    native_outbound: bool,
     /// Gateway-owned policy for the optional auto-route path.
     semantic_policy: Option<ValidatedSemanticPolicy>,
 }
@@ -398,37 +438,22 @@ impl ModelSelectionFilter {
         let header =
             praxis_ai_apis::promotion::parse_dedicated_promotion_header("model_selection", "header", &cfg.header, &[])?;
         let semantic_policy = cfg.semantic.as_ref().map(validate_semantic_policy).transpose()?;
-        let configured_selector: Option<Arc<dyn SemanticModelSelector>> = if selector.is_some() {
+        let classifier = cfg.semantic.and_then(|policy| policy.classifier);
+        let native_outbound = selector.is_none()
+            && classifier
+                .as_ref()
+                .is_some_and(|config| config.backend() == ClassifierBackend::Native);
+        let configured_selector = if selector.is_some() {
             None
-        } else if let Some(classifier_config) = cfg.semantic.as_ref().and_then(|policy| policy.classifier.clone()) {
-            #[cfg(feature = "semantic-classifier")]
-            {
-                Some(Arc::new(super::semantic_classifier::GrpcSemanticClassifier::new(
-                    classifier_config,
-                )?))
-            }
-            #[cfg(not(feature = "semantic-classifier"))]
-            {
-                drop((
-                    classifier_config.endpoint,
-                    classifier_config.timeout_ms,
-                    classifier_config.max_concurrent_requests,
-                    classifier_config.max_request_bytes,
-                    classifier_config.max_response_bytes,
-                    classifier_config.tokenizer_path,
-                    classifier_config.tokenizer_sha256,
-                    classifier_config.max_input_tokens,
-                ));
-                return Err("model_selection: semantic.classifier requires the semantic-classifier feature".into());
-            }
         } else {
-            None
+            classifier.map(build_classifier).transpose()?
         };
         let selector = selector.or(configured_selector);
         Ok(Box::new(Self {
             mode: cfg.mode,
             header,
             selector,
+            native_outbound,
             semantic_policy,
         }))
     }
@@ -474,7 +499,18 @@ impl ModelSelectionFilter {
             ));
         };
         let request_id = ctx.id_generator.generate(ctx.time_source);
-        let result = self.classify_request(selector, &request_id, request, policy).await?;
+        let result = Self::classify_request(
+            selector,
+            &request_id,
+            request,
+            policy,
+            if self.native_outbound {
+                ctx.outbound_http()
+            } else {
+                None
+            },
+        )
+        .await?;
         let evidence = match result {
             ClassifierResult::Evidence(evidence) => evidence,
             ClassifierResult::TimeoutFallback => return use_fallback(policy, eligible),
@@ -486,13 +522,16 @@ impl ModelSelectionFilter {
 
     /// Request evidence, map typed failures, and validate correlation and revisions.
     async fn classify_request(
-        &self,
         selector: &Arc<dyn SemanticModelSelector>,
         request_id: &str,
         request: &AutoRequest,
         policy: &ValidatedSemanticPolicy,
+        outbound: Option<praxis_filter::OutboundHttpClient>,
     ) -> Result<ClassifierResult, Rejection> {
-        let evidence = match selector.classify(request_id, &request.context).await {
+        let evidence = match selector
+            .classify_with_outbound(request_id, &request.context, outbound)
+            .await
+        {
             Ok(evidence) => evidence,
             Err(ClassifierFailure::Timeout) if policy.fallback_on_timeout => {
                 return Ok(ClassifierResult::TimeoutFallback);
@@ -641,6 +680,11 @@ impl ModelSelectionFilter {
 
 #[async_trait]
 impl HttpFilter for ModelSelectionFilter {
+    fn outbound_http_requirements(&self) -> Option<praxis_filter::OutboundHttpRequirements> {
+        self.native_outbound
+            .then(praxis_filter::OutboundHttpRequirements::default)
+    }
+
     fn name(&self) -> &'static str {
         "model_selection"
     }
@@ -1270,6 +1314,55 @@ fn validate_semantic_policy(config: &SemanticPolicyConfig) -> Result<ValidatedSe
     })
 }
 
+/// Build only the selected transport. No backend is an implicit error fallback.
+fn build_classifier(config: SemanticClassifierConfig) -> Result<Arc<dyn SemanticModelSelector>, FilterError> {
+    match config.backend() {
+        ClassifierBackend::Native => {
+            #[cfg(feature = "semantic-classifier-native")]
+            {
+                Ok(Arc::new(super::native_classifier::NativeClassifier::new(config)?))
+            }
+            #[cfg(not(feature = "semantic-classifier-native"))]
+            {
+                reject_disabled_classifier(config, "semantic-classifier-native")
+            }
+        },
+        ClassifierBackend::Llmd => {
+            #[cfg(feature = "semantic-classifier")]
+            {
+                Ok(Arc::new(super::semantic_classifier::GrpcSemanticClassifier::new(
+                    config,
+                )?))
+            }
+            #[cfg(not(feature = "semantic-classifier"))]
+            {
+                reject_disabled_classifier(config, "semantic-classifier")
+            }
+        },
+    }
+}
+
+/// Report actionable startup errors even in builds without a classifier.
+#[cfg(not(feature = "semantic-classifier"))]
+fn reject_disabled_classifier(
+    config: SemanticClassifierConfig,
+    feature: &str,
+) -> Result<Arc<dyn SemanticModelSelector>, FilterError> {
+    #[cfg(not(feature = "semantic-classifier-native"))]
+    drop((
+        config.timeout_ms,
+        config.max_concurrent_requests,
+        config.max_request_bytes,
+        config.max_response_bytes,
+        config.tokenizer_path,
+        config.tokenizer_sha256,
+        config.max_input_tokens,
+    ));
+    #[cfg(feature = "semantic-classifier-native")]
+    drop(config);
+    Err(format!("model_selection: semantic.classifier requires the {feature} feature").into())
+}
+
 /// Validate the classifier identity and endpoint required by auto mode.
 fn validate_classifier_policy(config: &SemanticPolicyConfig) -> Result<&SemanticClassifierConfig, FilterError> {
     let classifier = config
@@ -1286,8 +1379,21 @@ fn validate_classifier_policy(config: &SemanticPolicyConfig) -> Result<&Semantic
             return Err(format!("model_selection.semantic.classifier.{name} must be 1-256 nonblank bytes").into());
         }
     }
-    if classifier.endpoint.trim().is_empty() {
-        return Err("model_selection.semantic.classifier.endpoint is required".into());
+    match classifier.backend() {
+        ClassifierBackend::Native if !classifier.endpoint.is_empty() => {
+            return Err("model_selection: native classifier uses outbound_chain instead of endpoint".into());
+        },
+        ClassifierBackend::Native if classifier.artifact_sha256.is_none() || classifier.token_env.is_none() => {
+            return Err("model_selection: native classifier requires artifact_sha256 and token_env".into());
+        },
+        ClassifierBackend::Llmd
+            if classifier.endpoint.trim().is_empty()
+                || classifier.artifact_sha256.is_some()
+                || classifier.token_env.is_some() =>
+        {
+            return Err("model_selection: llmd classifier requires endpoint and accepts no native-only fields".into());
+        },
+        _ => {},
     }
     Ok(classifier)
 }

@@ -98,7 +98,8 @@ token-ceiling-filter = ["experimental", "dep:tiktoken-rs"]
 inflight-tracker-filter = ["experimental"]
 # Experimental authenticated model selection using the pinned llm-d classifier.
 # The classifier transport and tokenizer stay out of ordinary gateway builds.
-semantic-classifier = ["experimental", "dep:prost", "dep:sha2", "dep:tokenizers", "dep:tonic", "dep:tonic-prost", "praxis-filter/basic-auth-filter"]
+semantic-classifier-native = ["experimental", "dep:sha2", "dep:tokenizers", "praxis-filter/basic-auth-filter"]
+semantic-classifier = ["semantic-classifier-native", "dep:prost", "dep:tonic", "dep:tonic-prost", "praxis-filter/basic-auth-filter"]
 # Marker feature activated transitively by any experimental feature, mirroring
 # praxis core's server crate. Lets consumers gate on "anything experimental".
 experimental = ["praxis-ai-apis/experimental"]

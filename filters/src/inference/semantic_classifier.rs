@@ -9,20 +9,21 @@
 use std::{
     collections::BTreeSet,
     future::Future,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 
-use sha2::Sha256;
 use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
 use tonic::{Request, Status, transport::Channel};
 
-use super::model_selection::{
-    ClassifierFailure, EvidenceOutcome, PreflightFailure, RankedLabel, SemanticClassifierConfig, SemanticEvidence,
-    SemanticModelSelector,
+use super::{
+    model_selection::{
+        ClassifierFailure, EvidenceOutcome, PreflightFailure, RankedLabel, SemanticClassifierConfig, SemanticEvidence,
+        SemanticModelSelector,
+    },
+    native_classifier::{
+        CancelTokenizerOnDrop, input_token_count, load_tokenizer, validate_classifier_identity, validate_client_limits,
+    },
 };
 
 /// The pinned llm-d `classify` protobuf API.
@@ -90,7 +91,6 @@ impl GrpcSemanticClassifier {
     pub(crate) fn new(config: SemanticClassifierConfig) -> Result<Self, String> {
         validate_client_limits(&config)?;
         validate_classifier_identity(&config)?;
-        validate_tokenizer_digest(&config.tokenizer_sha256)?;
         let tokenizer = load_tokenizer(&config)?;
         let endpoint = tonic::transport::Endpoint::from_shared(config.endpoint.clone())
             .map_err(|_error| "semantic_classifier.endpoint is not a valid gRPC URI".to_owned())?
@@ -124,110 +124,6 @@ impl GrpcSemanticClassifier {
         if let Some(gate) = &self.status_mapping_gate {
             gate.entered.notify_one();
             gate.release.notified().await;
-        }
-    }
-}
-
-/// Validate concurrency, request, response, token, and deadline limits.
-fn validate_client_limits(config: &SemanticClassifierConfig) -> Result<(), String> {
-    if config.timeout_ms == 0 || config.timeout_ms > 10_000 {
-        return Err("semantic_classifier.timeout_ms must be 1-10000".into());
-    }
-    if !(1..=64).contains(&config.max_concurrent_requests) {
-        return Err("semantic_classifier.max_concurrent_requests must be 1-64".into());
-    }
-    if !(513..=65_536).contains(&config.max_request_bytes) {
-        return Err("semantic_classifier.max_request_bytes must be 513-65536".into());
-    }
-    if !(1..=32_768).contains(&config.max_response_bytes) {
-        return Err("semantic_classifier.max_response_bytes must be 1-32768".into());
-    }
-    if !(1..=256).contains(&config.max_input_tokens) {
-        return Err("semantic_classifier.max_input_tokens must be 1-256".into());
-    }
-    Ok(())
-}
-
-/// Require all classifier, model, tokenizer, and taxonomy IDs to be explicit.
-fn validate_classifier_identity(config: &SemanticClassifierConfig) -> Result<(), String> {
-    for (name, value) in [
-        ("classifier_id", &config.classifier_id),
-        ("model_revision", &config.model_revision),
-        ("tokenizer_revision", &config.tokenizer_revision),
-        ("taxonomy_revision", &config.taxonomy_revision),
-    ] {
-        if value.trim().is_empty() || value.len() > 256 {
-            return Err(format!("semantic_classifier.{name} must be 1-256 nonblank bytes"));
-        }
-    }
-    Ok(())
-}
-
-/// Require a 64-character hexadecimal SHA-256 tokenizer digest.
-fn validate_tokenizer_digest(digest: &str) -> Result<(), String> {
-    if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err("semantic_classifier.tokenizer_sha256 must be a 64-character hex digest".into());
-    }
-    Ok(())
-}
-
-/// Load the local tokenizer only after verifying its configured content digest.
-fn load_tokenizer(config: &SemanticClassifierConfig) -> Result<Arc<tokenizers::Tokenizer>, String> {
-    let tokenizer_bytes = std::fs::read(&config.tokenizer_path)
-        .map_err(|error| format!("semantic_classifier tokenizer could not be read: {error}"))?;
-    let digest = <Sha256 as sha2::Digest>::digest(&tokenizer_bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    if !digest.eq_ignore_ascii_case(&config.tokenizer_sha256) {
-        return Err("semantic_classifier tokenizer digest does not match the configured SHA-256".into());
-    }
-    let tokenizer = Arc::new(
-        tokenizers::Tokenizer::from_bytes(&tokenizer_bytes)
-            .map_err(|_error| "semantic_classifier tokenizer JSON is invalid".to_owned())?,
-    );
-    let truncation = tokenizer
-        .get_truncation()
-        .ok_or_else(|| "semantic_classifier tokenizer does not declare truncation".to_owned())?;
-    if truncation.max_length != config.max_input_tokens {
-        return Err("semantic_classifier.max_input_tokens does not match tokenizer.json".into());
-    }
-    Ok(tokenizer)
-}
-
-/// Count IDs without the tokenizer's configured truncation. FULL history is
-/// either sent completely or rejected before classifier disclosure.
-fn input_token_count(tokenizer: &tokenizers::Tokenizer, context: &str) -> Result<usize, PreflightFailure> {
-    let mut no_truncation = tokenizer.clone();
-    no_truncation
-        .with_truncation(None)
-        .map_err(|_error| PreflightFailure::InvalidTokenizer)?;
-    let encoding = no_truncation
-        .encode(context, true)
-        .map_err(|_error| PreflightFailure::InvalidTokenizer)?;
-    Ok(encoding.get_ids().len())
-}
-
-/// Mark detached tokenizer work canceled when the request future is dropped.
-/// The blocking worker still owns its semaphore permit until encoding stops.
-struct CancelTokenizerOnDrop {
-    /// Shared cancellation flag observed by the blocking worker.
-    cancellation: Arc<AtomicBool>,
-    /// False after the tokenizer worker has finished and joined successfully.
-    armed: bool,
-}
-
-impl CancelTokenizerOnDrop {
-    /// Avoid marking completed tokenizer work canceled.
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for CancelTokenizerOnDrop {
-    fn drop(&mut self) {
-        if self.armed {
-            self.cancellation.store(true, Ordering::Release);
         }
     }
 }
@@ -298,12 +194,7 @@ async fn admit_and_tokenize(
         .map_err(|_error| ClassifierFailure::Overloaded)?;
     check_deadline(deadline).map_err(|_error| ClassifierFailure::Preflight(PreflightFailure::DeadlineExceeded))?;
 
-    let cancellation = Arc::new(AtomicBool::new(false));
-    let mut cancel_guard = CancelTokenizerOnDrop {
-        cancellation: Arc::clone(&cancellation),
-        armed: true,
-    };
-    let worker_cancellation = Arc::clone(&cancellation);
+    let (mut cancel_guard, worker_cancellation) = CancelTokenizerOnDrop::new();
     let tokenizer = Arc::clone(&client.tokenizer);
     let context_for_tokenizer = context.to_owned();
     #[cfg(test)]

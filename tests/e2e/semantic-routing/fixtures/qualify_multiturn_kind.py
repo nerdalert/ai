@@ -1538,6 +1538,107 @@ def run_post_rollback() -> dict[str, Any]:
     return summary
 
 
+def run_native(*, kubernetes: bool) -> None:
+    """Exercise the native-only deployment through the existing receipt checks."""
+    containers: list[str] = []
+    if kubernetes:
+        inventory = json.loads((EVIDENCE / "native-pod-inventory.json").read_text())
+        containers = [
+            container["image"]
+            for pod in inventory["items"]
+            for field in ("initContainers", "containers", "ephemeralContainers")
+            for container in pod["spec"].get(field, [])
+        ]
+        if not any("native-classifier" in image for image in containers) or any("llmd" in image for image in containers):
+            raise AssertionError(f"expected native classifier and no llm-d runtime: {containers!r}")
+
+    summary: dict[str, Any] = {"backend": "native", "checks": {}, "images": containers}
+    checks = summary["checks"]
+    first = [{"role": "user", "content": "What is the capital of Portugal?"}]
+    checks["feature_off_explicit"] = check_explicit(PORT_OFF, "native-feature-off", LARGE_MODEL, respect=False)
+    checks["feature_on_explicit"] = check_explicit(PORT_ON, "native-feature-on", LARGE_MODEL, respect=False)
+    checks["respect_client"] = check_explicit(PORT_RESPECT, "native-respect-client", LARGE_MODEL, respect=True)
+    body = chat_body(user="native-denial", messages=first)
+    for username, status in ((None, 401), ("denied-user", 403), ("empty-user", 403)):
+        assert_no_dispatch(lambda: request_body(PORT_REAL, body, username=username), f"native denial {username}", (status,))
+    checks["invalid_auth"] = invalid_auth_denial_before_disclosure()
+    over_limit = chat_body(user="native-context-limit", messages=[{"role": "user", "content": "cat " * 300}])
+    assert_no_dispatch(lambda: request_body(PORT_REAL, over_limit, username="pilot-user"), "native token overflow", (400, 413))
+    checks["denials_and_oversize"] = "zero classifier or backend receipts"
+
+    run_history_evaluation(summary)
+    checks["history"] = "verified exact ordered history and backend receipts"
+    streaming = check_auto(
+        kind="real", port=PORT_REAL, user="pilot-user", messages=first, client_model=LARGE_MODEL,
+        expected_model=SMALL_MODEL, request_user="pilot-auto-progressive-sse", max_tokens=8, stream=True,
+    )
+    checks["pilot_progressive_sse"] = streaming
+    history = summary["real_classifier_history_evaluation"]["cases"]
+    cases = {case["request_user"]: case for case in history}
+    for name, expected in (
+        ("proof_vs_fact-simple", "MEDIUM"),
+        ("proof_vs_fact-high", "REASONING"),
+        ("proof_vs_fact-latest-turn-only", "MEDIUM"),
+    ):
+        if cases[f"history-{name}"]["top_label"] != expected:
+            raise AssertionError(f"{name} native rank differed from the demo target")
+    if streaming["top_label"] != "SIMPLE":
+        raise AssertionError("streaming replay rank differed from the demo target")
+    pin = Path(__file__).resolve().parents[1] / "native-manifest.json"
+    manifest = json.loads(pin.read_text())
+    expected_digest = hashlib.sha256(
+        ":".join(manifest[key + "_sha256"] for key in ("weights", "tokenizer", "config", "anchors")).encode()
+    ).hexdigest()
+    for case in [*history, streaming]:
+        evidence = case["classifier_response"]
+        if evidence.get("artifact_sha256") != expected_digest or evidence.get("score_kind") != "cosine_similarity":
+            raise AssertionError("unexpected native artifact or score semantics")
+        scores = [item["score"] for item in case["ranks"]]
+        if len(scores) != 4 or not all(-1 <= score <= 1 for score in scores) or scores != sorted(scores, reverse=True):
+            raise AssertionError("native ranks are incomplete, non-finite, or unordered")
+
+    before = totals()
+    status, _, _, _ = request_body(PORT_REAL, body, username="large-only-user")
+    after = totals()
+    if status != 403 or after["real_classifier"] != before["real_classifier"] + 1 or any(
+        after[key] != before[key] for key in ("small_backend", "large_backend")
+    ):
+        raise AssertionError("an eligible identity could dispatch a forbidden model")
+    checks["hard_model_eligibility"] = "classifier call observed, zero backend receipts"
+
+    for mode, expected in (("wrong_revision", 502), ("invalid_rank", 502), ("remote_timeout", 503), ("overload", 429), ("timeout", 200)):
+        set_stub_mode(mode)
+        before = totals()
+        status, _, response, _ = request_body(
+            PORT_STUB, chat_body(user=f"native-{mode}", messages=first), username="pilot-user", timeout=8,
+        )
+        after = totals()
+        if status != expected or after["stub_classifier"] != before["stub_classifier"] + 1:
+            raise AssertionError(f"{mode}: expected {expected} and one classifier call, got {status}: {response[:200]!r}")
+        if expected == 200:
+            assert_one_backend(before, SMALL_MODEL)
+        elif any(after[key] != before[key] for key in ("small_backend", "large_backend")):
+            raise AssertionError(f"{mode}: unexpected backend dispatch")
+        checks[mode] = status
+    before = totals()
+    sock, classifier_request = open_held_http1_auto_request("native-disconnect-before-deadline")
+    reset_at = abort_http1_request(sock)
+    cutoff = classifier_request["received_at_unix_ms"] + classifier_request["deadline_ms"]
+    time.sleep(max(0, (cutoff - time.time_ns() // 1_000_000) / 1000) + 0.2)
+    after = totals()
+    if any(after[key] != before[key] for key in ("small_backend", "large_backend")):
+        raise AssertionError("native HTTP/1 downstream reset reached an inference backend")
+    cancel = next((row for row in class_rows("stub", "cancelled")
+                   if row.get("request_id") == classifier_request["request_id"]), None)
+    if cancel is None or not reset_at <= cancel["finished_at_unix_ms"] <= cutoff - 250:
+        checks["http1_classifier_disconnect"] = "unconfirmed"
+    else:
+        checks["http1_classifier_disconnect"] = cancel
+    checks["http1_reset_zero_backend_receipts"] = "passed"
+    checks["deployed_http2_reset_with_healthy_sibling_and_accounting"] = "not_run"
+    (EVIDENCE / "native-qualification.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+
+
 def main() -> None:
     stage = sys.argv[1] if len(sys.argv) > 1 else "pre"
     if stage == "pre":
@@ -1550,6 +1651,8 @@ def main() -> None:
         run_resume_after_emergency_stop()
     elif stage == "post":
         run_post_rollback()
+    elif stage in ("native", "native-local"):
+        run_native(kubernetes=stage == "native")
     elif stage == "tokenizer-boundary":
         run_tokenizer_boundary_gateway()
     else:

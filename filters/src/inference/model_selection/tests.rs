@@ -244,6 +244,18 @@ fn respect_client_rejects_classifier_configuration_at_startup() {
     );
 }
 
+#[test]
+fn classifier_backend_defaults_native_without_legacy_endpoint() {
+    let config = auto_config();
+    let mut classifier: SemanticClassifierConfig =
+        serde_yaml::from_value(config["semantic"]["classifier"].clone()).unwrap();
+    assert_eq!(classifier.backend(), ClassifierBackend::Llmd);
+    classifier.endpoint.clear();
+    assert_eq!(classifier.backend(), ClassifierBackend::Native);
+    classifier.backend = Some(ClassifierBackend::Llmd);
+    assert_eq!(classifier.backend(), ClassifierBackend::Llmd);
+}
+
 #[cfg(not(feature = "semantic-classifier"))]
 #[test]
 fn auto_route_classifier_configuration_fails_when_feature_is_compiled_out() {
@@ -259,7 +271,7 @@ fn auto_route_classifier_configuration_fails_when_feature_is_compiled_out() {
     );
 }
 
-#[cfg(not(feature = "semantic-classifier"))]
+#[cfg(not(feature = "semantic-classifier-native"))]
 #[test]
 fn auto_route_without_classifier_settings_fails_when_feature_is_compiled_out() {
     let mut config = auto_config();

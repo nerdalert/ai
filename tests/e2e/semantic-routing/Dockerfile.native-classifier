@@ -1,0 +1,6 @@
+FROM debian@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d
+COPY semantic-router /usr/local/bin/semantic-router
+COPY artifacts/ /models/
+COPY manifest.json /models/manifest.json
+ENV RAYON_NUM_THREADS=2
+ENTRYPOINT ["/usr/local/bin/semantic-router", "classify-serve", "--artifacts", "/models", "--manifest", "/models/manifest.json", "--listen", "0.0.0.0:8788", "--private-network"]

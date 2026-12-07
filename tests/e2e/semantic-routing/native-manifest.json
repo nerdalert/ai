@@ -1,0 +1,9 @@
+{
+  "model_revision": "c5f55ef419d268ba843c544dc00988d1e9878044",
+  "tokenizer_revision": "c5f55ef419d268ba843c544dc00988d1e9878044",
+  "taxonomy_revision": "scr-default-anchors-v1",
+  "weights_sha256": "7914abbd152278879b4c3235d188e3006753bb778b7de6266fbcbe4c4ba2ef2f",
+  "tokenizer_sha256": "851ca67100d372ca3ae031a6abd168f53489eebfd7d89523f35c5c9b4d372c3c",
+  "config_sha256": "d30ed7dc53e655350f82f44dd59e0c84cc506580cf8307f87ebed21bdb032e45",
+  "anchors_sha256": "527c83b8da3a568700123ac38e09902ade51e3e4fa1de4d793f4e58e3e7cf80a"
+}
