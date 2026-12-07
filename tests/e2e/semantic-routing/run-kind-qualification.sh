@@ -901,7 +901,7 @@ python3 "$SCRIPT_DIR/render_resources.py" \
   "$SCRIPT_DIR/resources.yaml.in" "$STATE_DIR/resources.yaml" "$NAMESPACE" \
   /var/lib/psrmtr/receipts "$AI_OFF_IMAGE" "$AI_ON_IMAGE" "$VCR_IMAGE" \
   "$VCR_RECORDER_IMAGE" "$CLASSIFIER_RECORDER_IMAGE" "$CLASSIFIER_IMAGE" \
-  "$SCRIPT_DIR/config"
+  "$CONFIG_DIR"
 kubectl create namespace "$NAMESPACE"
 kubectl -n "$NAMESPACE" create configmap classifier-tokenizer \
   --from-file="tokenizer.json=$MODEL_DIR/tokenizer.json"

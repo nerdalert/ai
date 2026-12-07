@@ -198,6 +198,7 @@ fn verify_repository_contract(repository: &Path) -> Result<(), String> {
 
     verify_recording_proto_digest(&e2e, &pins)?;
     verify_no_workspace_paths(&script)?;
+    verify_native_config_dir_forwarding(&script)?;
     verify_tokenizer_test_environment(&e2e, &script)?;
     verify_image_pins(&e2e, &pins)?;
     verify_protocol_digest_pins(&pins, &script)?;
@@ -208,6 +209,29 @@ fn verify_repository_contract(repository: &Path) -> Result<(), String> {
         "Classifier proto SHA-256: {}",
         sha256_file(&e2e.join("fixtures/classifier-recorder/proto/classify.proto"))?
     );
+    Ok(())
+}
+
+/// Keep the selected configuration directory (including the generated native
+/// configuration) connected to the Kubernetes manifest renderer.
+fn verify_native_config_dir_forwarding(script: &str) -> Result<(), String> {
+    if !script.contains("CONFIG_DIR=\"$SCRIPT_DIR/config\"")
+        || !script.contains("CONFIG_DIR=\"$STATE_DIR/native-config\"")
+        || !script.contains("prepare_native_config.py\" \"$SCRIPT_DIR/config\" \"$CONFIG_DIR\"")
+    {
+        return Err("Kind runner must prepare and select a native-specific configuration directory".to_owned());
+    }
+    let (_, renderer_call) = script
+        .split_once("python3 \"$SCRIPT_DIR/render_resources.py\"")
+        .ok_or_else(|| "Kind runner must invoke render_resources.py".to_owned())?;
+    let (renderer_args, _) = renderer_call
+        .split_once("kubectl create namespace")
+        .ok_or_else(|| "Kind runner must create its namespace after rendering resources".to_owned())?;
+    if !renderer_args.lines().any(|line| line.trim() == "\"$CONFIG_DIR\"") {
+        return Err(
+            "Kind manifest renderer must receive CONFIG_DIR so native mode uses its generated configuration".to_owned(),
+        );
+    }
     Ok(())
 }
 
@@ -545,7 +569,7 @@ fn sha256_file(path: &Path) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{repository_root, verify_repository_contract};
+    use super::{repository_root, verify_native_config_dir_forwarding, verify_repository_contract};
 
     #[test]
     fn checked_in_contract_and_pinned_assets_are_valid() {
@@ -555,5 +579,13 @@ mod tests {
         let lines = std::fs::read_to_string(lock).expect("artifact lock");
         assert_eq!(lines.lines().count(), 6);
         assert!(lines.lines().all(|line| line.split_whitespace().count() == 2));
+    }
+
+    #[test]
+    fn renderer_receives_selected_config_dir_for_native_mode() {
+        let root = repository_root().expect("repository root");
+        let script_path = root.join("tests/e2e/semantic-routing/run-kind-qualification.sh");
+        let script = std::fs::read_to_string(script_path).expect("Kind runner");
+        verify_native_config_dir_forwarding(&script).expect("renderer uses the selected config dir");
     }
 }
