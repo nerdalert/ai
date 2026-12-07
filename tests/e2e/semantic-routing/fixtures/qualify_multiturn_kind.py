@@ -11,6 +11,7 @@ import json
 import math
 import os
 import socket
+import struct
 import sys
 import threading
 import time
@@ -101,6 +102,94 @@ def wait_for(predicate: Any, description: str, seconds: float = 8.0) -> None:
             return
         time.sleep(0.025)
     raise AssertionError(f"timed out waiting for {description}")
+
+
+def wait_for_classifier_cancel_before_deadline(request: dict[str, Any], description: str) -> dict[str, Any]:
+    request_id = request["request_id"]
+    wait_for(
+        lambda: any(
+            row.get("event") == "cancelled" and row.get("request_id") == request_id
+            for row in class_rows("stub")
+        ),
+        description,
+        seconds=8.0,
+    )
+    cancellation = next(
+        row
+        for row in class_rows("stub")
+        if row.get("event") == "cancelled" and row.get("request_id") == request_id
+    )
+    grpc_timeout = request.get("grpc_timeout", "")
+    if not grpc_timeout.endswith("u") or not grpc_timeout[:-1].isdigit():
+        raise AssertionError(f"{description}: classifier request lacks microsecond grpc-timeout metadata: {request!r}")
+    deadline_ms = int(grpc_timeout[:-1]) / 1000
+    cancellation_ms = float(cancellation.get("latency_ms", 0))
+    if cancellation_ms >= deadline_ms - 500:
+        raise AssertionError(
+            f"{description}: cancellation was too close to the local deadline to prove disconnect cancellation: "
+            f"cancelled={cancellation_ms:.1f}ms deadline={deadline_ms:.1f}ms"
+        )
+    cancellation["grpc_deadline_ms"] = deadline_ms
+    return cancellation
+
+
+def open_held_http1_auto_request(request_id: str) -> tuple[socket.socket, dict[str, Any]]:
+    body = chat_body(
+        user=request_id,
+        messages=[{"role": "user", "content": f"disconnect or saturation probe {request_id}"}],
+        model=LARGE_MODEL,
+    )
+    before = totals()
+    sock = socket.create_connection(("127.0.0.1", PORT_STUB), timeout=10)
+    sock.settimeout(10)
+    headers = (
+        "POST /v1/chat/completions HTTP/1.1\r\n"
+        f"Host: 127.0.0.1:{PORT_STUB}\r\n"
+        "Content-Type: application/json\r\n"
+        f"Content-Length: {len(body)}\r\n"
+        f"X-Qualification-Request-ID: {request_id}\r\n"
+        + "\r\n".join(f"{name}: {value}" for name, value in basic_header("pilot-user").items())
+        + "\r\nConnection: keep-alive\r\n\r\n"
+    ).encode()
+    try:
+        sock.sendall(headers + body)
+        wait_for(
+            lambda: totals()["stub_classifier"] == before["stub_classifier"] + 1,
+            f"held classifier request {request_id}",
+        )
+        classifier_request = class_rows("stub", "request")[-1]
+        if totals()["small_backend"] != before["small_backend"] or totals()["large_backend"] != before["large_backend"]:
+            raise AssertionError(f"{request_id}: held classifier request dispatched before a decision")
+        if classifier_request.get("context", "").find(request_id) < 0:
+            raise AssertionError(f"{request_id}: classifier receipt did not contain the held request context")
+        return sock, classifier_request
+    except BaseException:
+        sock.close()
+        raise
+
+
+def abort_http1_request(sock: socket.socket) -> None:
+    # SO_LINGER with a zero timeout makes close an immediate TCP reset, so the
+    # test does not accidentally leave a request alive until its RPC deadline.
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    sock.close()
+
+
+def assert_http1_disconnect_cancelled(
+    sock: socket.socket, classifier_request: dict[str, Any], request_id: str
+) -> dict[str, Any]:
+    abort_http1_request(sock)
+    cancellation = wait_for_classifier_cancel_before_deadline(
+        classifier_request, f"HTTP/1 client reset cancellation for {request_id}"
+    )
+    time.sleep(0.2)
+    if any(
+        row.get("request_id") == request_id
+        for model in (SMALL_MODEL, LARGE_MODEL)
+        for row in backend_rows(model)
+    ):
+        raise AssertionError(f"{request_id}: disconnected request reached an inference backend")
+    return cancellation
 
 
 def basic_header(username: str | None) -> dict[str, str]:
@@ -1032,37 +1121,38 @@ def run_pre_rollback() -> dict[str, Any]:
         raise AssertionError(f"remote overload was not kept distinct from local timeout fallback: HTTP {status}: {body[:200]!r}")
     summary["checks"].append("remote CANCELLED, remote DEADLINE_EXCEEDED, and overload did not fall back; gateway deadline used only the configured eligible fallback")
 
-    # Saturate the fixture classifier in the feature-on deployment. The ordinary listener and
-    # respect-client listener must still accept a split upload and stream SSE while that call waits.
-    ordinary_baseline = [
-        ordinary_sse_batch(PORT_OFF, f"ordinary-only-baseline-{trial}") for trial in range(3)
-    ]
+    # Measure ordinary traffic before separately testing HTTP/1 cancellation and classifier saturation.
+    ordinary_baseline = [ordinary_sse_batch(PORT_OFF, f"ordinary-only-baseline-{trial}") for trial in range(3)]
+
+    # This disconnect is independent of the later upload workload. An abortive close makes the
+    # client reset visible immediately, and the assertion requires server cancellation well
+    # before the classifier's grpc-timeout can expire.
+    disconnect_id = "http1-disconnect-before-deadline"
     set_stub_mode("hold")
-    before = totals()
-    disconnect_sock = socket.create_connection(("127.0.0.1", PORT_STUB), timeout=10)
-    disconnect_sock.settimeout(10)
-    disconnect_body = chat_body(
-        user="disconnect-before-dispatch",
-        messages=[{"role": "user", "content": "disconnect while classifier is held"}],
-        model=LARGE_MODEL,
+    disconnect_sock, disconnect_request = open_held_http1_auto_request(disconnect_id)
+    disconnect_cancel = assert_http1_disconnect_cancelled(disconnect_sock, disconnect_request, disconnect_id)
+    set_stub_mode("valid")
+    admission_recovery = check_auto(
+        kind="stub",
+        port=PORT_STUB,
+        user="pilot-user",
+        messages=[{"role": "user", "content": "What is the capital of Portugal?"}],
+        client_model=SMALL_MODEL,
+        expected_model=SMALL_MODEL,
+        request_user="classifier-admission-recovered-after-http1-reset",
     )
-    raw_headers = (
-        "POST /v1/chat/completions HTTP/1.1\r\n"
-        f"Host: 127.0.0.1:{PORT_STUB}\r\n"
-        "Content-Type: application/json\r\n"
-        f"Content-Length: {len(disconnect_body)}\r\n"
-        + "\r\n".join(f"{name}: {value}" for name, value in basic_header("pilot-user").items())
-        + "\r\nConnection: keep-alive\r\n\r\n"
-    ).encode()
-    disconnect_sock.sendall(raw_headers + disconnect_body)
-    wait_for(lambda: totals()["stub_classifier"] == before["stub_classifier"] + 1, "held classifier request")
-    held = class_rows("stub", "request")[-1]
-    if totals()["small_backend"] != before["small_backend"] or totals()["large_backend"] != before["large_backend"]:
-        raise AssertionError("held classifier request dispatched before a decision")
 
     mixed_trials: list[dict[str, Any]] = []
     mixed_uploads: list[dict[str, Any]] = []
+    stress_cancellations: list[dict[str, Any]] = []
+    respect: dict[str, Any] | None = None
+    slow_saturated: dict[str, Any] | None = None
+    classifier_stress_start = totals()["stub_classifier"]
     for trial in range(3):
+        set_stub_mode("hold")
+        held_id = f"saturation-hold-{trial}"
+        held_sock, held_request = open_held_http1_auto_request(held_id)
+        trial_before = totals()
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as upload_pool:
             uploads = [
                 upload_pool.submit(slow_pilot_upload, "pilot-user", f"saturated-valid-{trial}-{index}", 429)
@@ -1079,7 +1169,39 @@ def run_pre_rollback() -> dict[str, Any]:
             mixed_trials.append(
                 ordinary_sse_batch(PORT_ON, f"feature-on-ordinary-under-pilot-stress-{trial}")
             )
+            if trial == 0:
+                contender_before = totals()
+                contender_status, _headers, contender_body, _elapsed = request_body(
+                    PORT_STUB,
+                    chat_body(user="contender-during-saturation", messages=first),
+                    username="pilot-user",
+                )
+                if contender_status != 429 or totals()["stub_classifier"] != contender_before["stub_classifier"]:
+                    raise AssertionError(
+                        f"saturated pilot admitted a second classifier call: {contender_status}: {contender_body[:200]!r}"
+                    )
+                body = chat_body(
+                    user="ordinary-during-saturation",
+                    messages=[{"role": "user", "content": "ordinary stream during classifier saturation"}],
+                    model=SMALL_MODEL,
+                    max_tokens=8,
+                    stream=True,
+                )
+                small_stream_before = len(records("backend-small.jsonl.streams"))
+                on_status, _headers, on_stream, first_event, terminal, _elapsed = request_stream(
+                    PORT_ON, body, request_id="ordinary-during-saturation"
+                )
+                if on_status != 200 or b"data: [DONE]" not in on_stream or first_event < 0 or terminal <= first_event:
+                    raise AssertionError("ordinary feature-on listener failed progressive SSE while pilot classifier was held")
+                validate_stream_receipt(small_stream_before, SMALL_MODEL, "ordinary feature-on traffic during classifier hold")
+                respect = check_explicit(
+                    PORT_RESPECT, "respect-client-during-saturation", LARGE_MODEL, respect=True, stream=True
+                )
+                slow_saturated = slow_upload(PORT_ON, "feature-on ordinary during saturation", "slow-during-saturation")
             mixed_uploads.extend(future.result(timeout=15) for future in uploads)
+        if totals()["stub_classifier"] != trial_before["stub_classifier"]:
+            raise AssertionError("slow or denied pilot uploads created classifier attempts while the single slot was occupied")
+        stress_cancellations.append(assert_http1_disconnect_cancelled(held_sock, held_request, held_id))
 
     baseline_samples = [sample for trial in ordinary_baseline for sample in trial["samples"]]
     mixed_samples = [sample for trial in mixed_trials for sample in trial["samples"]]
@@ -1097,8 +1219,6 @@ def run_pre_rollback() -> dict[str, Any]:
             f"first_event={mixed_first:.1f}/{first_event_limit:.1f}ms, "
             f"complete={mixed_complete:.1f}/{completion_limit:.1f}ms"
         )
-    if totals()["stub_classifier"] != before["stub_classifier"] + 1:
-        raise AssertionError("slow or denied pilot uploads created classifier attempts while the single slot was occupied")
     performance = {
         "workload": {
             "ordinary_requests_per_trial": 4,
@@ -1118,7 +1238,7 @@ def run_pre_rollback() -> dict[str, Any]:
             "trials": ordinary_baseline,
         },
         "mixed": {
-            "listener": "feature-on ordinary while pilot classifier is held",
+            "listener": "feature-on ordinary while a separate pilot classifier call is held",
             "successes": sum(trial["successes"] for trial in mixed_trials),
             "requests": sum(trial["requests"] for trial in mixed_trials),
             "p95_first_event_ms": mixed_first,
@@ -1128,60 +1248,31 @@ def run_pre_rollback() -> dict[str, Any]:
             "trials": mixed_trials,
         },
         "pilot_uploads": mixed_uploads,
-        "classifier_attempt_delta_during_stress": totals()["stub_classifier"] - before["stub_classifier"],
+        "http1_disconnect": {
+            "request": disconnect_request,
+            "classifier_cancel": disconnect_cancel,
+            "backend_receipts": 0,
+            "admission_recovered": admission_recovery["backend_request_id"]
+            == "classifier-admission-recovered-after-http1-reset",
+            "recovery_request": admission_recovery,
+        },
+        "saturation_disconnect_cancellations": stress_cancellations,
+        "respect_client_stream": respect,
+        "ordinary_slow_upload": slow_saturated,
+        "classifier_attempt_delta_during_stress": totals()["stub_classifier"] - classifier_stress_start,
     }
     (EVIDENCE / "ordinary-resource-isolation.json").write_text(
         json.dumps(performance, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
     summary["checks"].append({"ordinary_resource_isolation": performance})
 
-    second_before = totals()
-    overload_status, _headers, overload_body, _elapsed = request_body(
-        PORT_STUB,
-        chat_body(user="contender-during-saturation", messages=first),
-        username="pilot-user",
-    )
-    if overload_status != 429 or totals()["stub_classifier"] != second_before["stub_classifier"]:
-        raise AssertionError(f"saturated pilot admitted a second classifier call: {overload_status}: {overload_body[:200]!r}")
-
-    body = chat_body(
-        user="ordinary-during-saturation",
-        messages=[{"role": "user", "content": "ordinary stream during classifier saturation"}],
-        model=SMALL_MODEL,
-        max_tokens=8,
-        stream=True,
-    )
-    small_stream_before = len(records("backend-small.jsonl.streams"))
-    on_status, _headers, on_stream, first_event, terminal, _elapsed = request_stream(PORT_ON, body, request_id="ordinary-during-saturation")
-    if on_status != 200 or b"data: [DONE]" not in on_stream or first_event < 0 or terminal <= first_event:
-        raise AssertionError("ordinary feature-on listener failed progressive SSE while pilot classifier was held")
-    validate_stream_receipt(small_stream_before, SMALL_MODEL, "ordinary feature-on traffic during classifier hold")
-    respect = check_explicit(PORT_RESPECT, "respect-client-during-saturation", LARGE_MODEL, respect=True, stream=True)
-    if totals()["stub_classifier"] != before["stub_classifier"] + 1:
-        raise AssertionError("ordinary traffic invoked the held pilot classifier")
-
-    # A second split upload while the classifier is held shows the ordinary path's body handling
-    # is unchanged and is independent of classifier admission.
-    slow_saturated = slow_upload(PORT_ON, "feature-on ordinary during saturation", "slow-during-saturation")
-    if totals()["stub_classifier"] != before["stub_classifier"] + 1:
-        raise AssertionError("ordinary slow upload invoked the held classifier")
-    if any(row.get("event") == "cancelled" and row.get("request_id") == held.get("request_id") for row in class_rows("stub")):
-        raise AssertionError("held classifier call ended before the explicit downstream disconnect")
-    disconnect_sock.close()
-    wait_for(
-        lambda: any(row.get("event") == "cancelled" and row.get("request_id") == held.get("request_id") for row in class_rows("stub")),
-        "HTTP/1 downstream disconnect cancellation at the classifier",
-        seconds=15,
-    )
-    if totals()["small_backend"] != second_before["small_backend"] + 2 or totals()["large_backend"] != second_before["large_backend"] + 1:
-        raise AssertionError("ordinary successful traffic receipts did not match the expected routes")
     summary["checks"].append(
         {
-            "saturated_classifier_request": held,
-            "ordinary_stream_completed": True,
+            "http1_disconnect_cancelled_before_local_deadline": disconnect_cancel,
+            "admission_recovered": admission_recovery,
+            "saturation_requests_cancelled_before_local_deadline": stress_cancellations,
             "respect_client_stream": respect,
             "ordinary_slow_upload": slow_saturated,
-            "http1_disconnect_cancelled": True,
             "late_backend_dispatch_after_disconnect": False,
         }
     )

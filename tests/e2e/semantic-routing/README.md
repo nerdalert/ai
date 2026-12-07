@@ -87,8 +87,11 @@ deploys only internal ClusterIP Services. The acceptance traffic covers:
   history, duplicate model fields, spoofed routing facts, invalid classifier
   responses, and unauthorized fallback.
 - Tokenizer boundaries, timeout versus remote gRPC statuses and overload,
-  disconnect cancellation, ordinary traffic during classifier saturation,
-  emergency disclosure stop, configuration rollback, and post-rollback traffic.
+  HTTP/1 reset cancellation observed at least 500 ms before the advertised RPC
+  deadline, zero late backend dispatch, and a successful follow-up RPC proving
+  admission recovery. The reset proof is separate from the saturation workload.
+- Ordinary traffic during classifier saturation, emergency disclosure stop,
+  configuration rollback, and post-rollback traffic.
 
 The full run also replays classifier admission/tokenizer deadline and remote
 status unit tests, the gateway history-validation timeout integration test,

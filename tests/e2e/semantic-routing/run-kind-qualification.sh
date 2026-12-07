@@ -86,6 +86,7 @@ fi
 for required in cargo rustc docker kind kubectl python3 curl openssl sha256sum timeout git rg cmake; do
   command -v "$required" >/dev/null || { echo "Missing required executable: $required" >&2; exit 1; }
 done
+PYTHON3_EXE="$(command -v python3)"
 
 if [[ -z "${PROTOC:-}" ]]; then
   echo "Set PROTOC to the verified libprotoc 3.13.0 binary before running the Kind qualification." >&2
@@ -242,7 +243,7 @@ write_run_summary() {
   elif [[ "$CLUSTER_CREATE_STARTED" != 1 ]]; then
     cleanup_state="not-created"
   fi
-  python3 - "$EVIDENCE_DIR" "$outcome" "$RUN_STATUS" "$cleanup_state" "$RUN_ID" "$CLUSTER" "$AI_CHECKOUT" "${CORE_SHA:-}" "${LLMD_SHA:-}" "${AI_SHA:-}" "${AI_TREE:-}" "${RUNNER_SHA:-}" "$PROTOC_VERSION" "$PROTOC_SHA256" "${LLMD_CLASSIFY_PROTO_SHA256:-}" "${LLMD_HEALTH_PROTO_SHA256:-}" "${LLMD_CLASSIFIER_DESCRIPTOR_SHA256:-}" "$KEEP_CLUSTER" <<'PY'
+  "$PYTHON3_EXE" - "$EVIDENCE_DIR" "$outcome" "$RUN_STATUS" "$cleanup_state" "$RUN_ID" "$CLUSTER" "$AI_CHECKOUT" "${CORE_SHA:-}" "${LLMD_SHA:-}" "${AI_SHA:-}" "${AI_TREE:-}" "${RUNNER_SHA:-}" "$PROTOC_VERSION" "$PROTOC_SHA256" "${LLMD_CLASSIFY_PROTO_SHA256:-}" "${LLMD_HEALTH_PROTO_SHA256:-}" "${LLMD_CLASSIFIER_DESCRIPTOR_SHA256:-}" "$KEEP_CLUSTER" <<'PY'
 import json
 import sys
 from pathlib import Path
