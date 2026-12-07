@@ -1,0 +1,40 @@
+body_limits:
+  max_request_bytes: 1048576
+  max_buffer_bytes: 1048576
+shutdown_drain_delay_secs: 1
+shutdown_timeout_secs: 5
+
+listeners:
+  - name: ordinary
+    address: "0.0.0.0:8080"
+    filter_chains: [ordinary]
+
+clusters:
+  - name: vcr-small
+    endpoints: ["vcr-small:8000"]
+  - name: vcr-large
+    endpoints: ["vcr-large:8000"]
+
+filter_chains:
+  - name: ordinary
+    filters:
+      - filter: model_to_header
+        header: X-Gateway-Model-Name
+      - filter: router
+        routes:
+          - path: "/v1/chat/completions"
+            headers:
+              x-gateway-model-name: "Qwen/Qwen3-0.6B"
+            cluster: vcr-small
+          - path: "/v1/chat/completions"
+            headers:
+              x-gateway-model-name: "Qwen/Qwen3-1.7B"
+            cluster: vcr-large
+      - filter: load_balancer
+        clusters:
+          - name: vcr-small
+          - name: vcr-large
+
+insecure_options:
+  allow_private_endpoints: true
+  allow_private_upstreams: true

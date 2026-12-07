@@ -1,0 +1,72 @@
+body_limits:
+  max_request_bytes: 1048576
+  max_buffer_bytes: 1048576
+shutdown_drain_delay_secs: 1
+shutdown_timeout_secs: 5
+
+listeners:
+  - name: ordinary
+    address: "0.0.0.0:8080"
+    filter_chains: [ordinary]
+  - name: pilot-rolled-back-to-explicit
+    address: "0.0.0.0:8081"
+    filter_chains: [respect-client]
+  - name: respect-client
+    address: "0.0.0.0:8082"
+    filter_chains: [respect-client]
+  - name: fixture-pilot-rolled-back-to-explicit
+    address: "0.0.0.0:8083"
+    filter_chains: [respect-client]
+
+clusters:
+  - name: vcr-small
+    endpoints: ["vcr-small:8000"]
+  - name: vcr-large
+    endpoints: ["vcr-large:8000"]
+
+filter_chains:
+  - name: ordinary
+    filters:
+      - filter: model_to_header
+        header: X-Gateway-Model-Name
+      - filter: router
+        routes:
+          - path: "/v1/chat/completions"
+            headers:
+              x-gateway-model-name: "Qwen/Qwen3-0.6B"
+            cluster: vcr-small
+          - path: "/v1/chat/completions"
+            headers:
+              x-gateway-model-name: "Qwen/Qwen3-1.7B"
+            cluster: vcr-large
+      - filter: load_balancer
+        clusters:
+          - name: vcr-small
+          - name: vcr-large
+  - name: respect-client
+    filters:
+      - filter: model_selection
+        mode: respect_client
+        header: X-Gateway-Model-Name
+      - filter: intelligent_route
+        local_site: semantic-pilot
+        model_header: X-Gateway-Model-Name
+        candidates:
+          - kind: inference_model
+            name: "Qwen/Qwen3-0.6B"
+            site: semantic-pilot
+            cluster: vcr-small
+            fresh: true
+          - kind: inference_model
+            name: "Qwen/Qwen3-1.7B"
+            site: semantic-pilot
+            cluster: vcr-large
+            fresh: true
+      - filter: load_balancer
+        clusters:
+          - name: vcr-small
+          - name: vcr-large
+
+insecure_options:
+  allow_private_endpoints: true
+  allow_private_upstreams: true

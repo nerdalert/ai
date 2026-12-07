@@ -1,0 +1,485 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: "__NAMESPACE__"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gateway-off-config
+  namespace: "__NAMESPACE__"
+data:
+  config.yaml: |
+__GATEWAY_OFF_CONFIG__
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gateway-on-config
+  namespace: "__NAMESPACE__"
+data:
+  config.yaml: |
+__GATEWAY_ON_CONFIG__
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gateway-rollback-config
+  namespace: "__NAMESPACE__"
+data:
+  config.yaml: |
+__GATEWAY_ROLLBACK_CONFIG__
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: gateway-test-credentials
+  namespace: "__NAMESPACE__"
+type: Opaque
+data:
+  SEMANTIC_ROUTER_PILOT_PASSWORD: "__PILOT_PASSWORD_B64__"
+  SEMANTIC_ROUTER_DENIED_PASSWORD: "__DENIED_PASSWORD_B64__"
+  SEMANTIC_ROUTER_EMPTY_PASSWORD: "__EMPTY_PASSWORD_B64__"
+  SEMANTIC_ROUTER_LARGE_ONLY_PASSWORD: "__LARGE_ONLY_PASSWORD_B64__"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway-off
+  namespace: "__NAMESPACE__"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gateway-off
+  template:
+    metadata:
+      labels:
+        app: gateway-off
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 15
+      containers:
+        - name: praxis-ai
+          image: "__AI_OFF_IMAGE__"
+          imagePullPolicy: Never
+          args: ["-c", "/etc/praxis/config.yaml"]
+          ports:
+            - {name: ordinary, containerPort: 8080}
+          startupProbe:
+            tcpSocket: {port: ordinary}
+            periodSeconds: 2
+            failureThreshold: 90
+          readinessProbe:
+            tcpSocket: {port: ordinary}
+            periodSeconds: 2
+          livenessProbe:
+            tcpSocket: {port: ordinary}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {cpu: "2", memory: 2Gi}
+          volumeMounts:
+            - {name: config, mountPath: /etc/praxis/config.yaml, subPath: config.yaml, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: config
+          configMap: {name: gateway-off-config}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway-off
+  namespace: "__NAMESPACE__"
+spec:
+  type: ClusterIP
+  selector: {app: gateway-off}
+  ports:
+    - {name: ordinary, port: 8080, targetPort: ordinary}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway-on
+  namespace: "__NAMESPACE__"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gateway-on
+  template:
+    metadata:
+      labels:
+        app: gateway-on
+      annotations:
+        config-source-sha256: "__GATEWAY_ON_CONFIG_SHA256__"
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 15
+      containers:
+        - name: praxis-ai
+          image: "__AI_ON_IMAGE__"
+          imagePullPolicy: Never
+          args: ["-c", "/etc/praxis/config.yaml"]
+          envFrom:
+            - secretRef: {name: gateway-test-credentials}
+          ports:
+            - {name: ordinary, containerPort: 8080}
+            - {name: pilot-real, containerPort: 8081}
+            - {name: respect, containerPort: 8082}
+            - {name: pilot-fixture, containerPort: 8083}
+          startupProbe:
+            tcpSocket: {port: ordinary}
+            periodSeconds: 2
+            failureThreshold: 90
+          readinessProbe:
+            tcpSocket: {port: ordinary}
+            periodSeconds: 2
+          livenessProbe:
+            tcpSocket: {port: ordinary}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {cpu: "2", memory: 2Gi}
+          volumeMounts:
+            - {name: config, mountPath: /etc/praxis/config.yaml, subPath: config.yaml, readOnly: true}
+            - {name: tokenizer, mountPath: /var/lib/semantic-classifier/tokenizer.json, subPath: tokenizer.json, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: config
+          configMap: {name: gateway-on-config}
+        - name: tokenizer
+          configMap: {name: classifier-tokenizer}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway-on
+  namespace: "__NAMESPACE__"
+spec:
+  type: ClusterIP
+  selector: {app: gateway-on}
+  ports:
+    - {name: ordinary, port: 8080, targetPort: ordinary}
+    - {name: pilot-real, port: 8081, targetPort: pilot-real}
+    - {name: respect, port: 8082, targetPort: respect}
+    - {name: pilot-fixture, port: 8083, targetPort: pilot-fixture}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vcr-small
+  namespace: "__NAMESPACE__"
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: vcr-small}
+  template:
+    metadata:
+      labels: {app: vcr-small}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: vcr
+          image: "__VCR_IMAGE__"
+          imagePullPolicy: Never
+          env:
+            - {name: MODEL, value: "Qwen/Qwen3-0.6B"}
+            - {name: VLLM_PORT, value: "8000"}
+            - {name: MOCK_PD_ROLE, value: both}
+            - {name: MOCK_MAX_NUM_SEQS, value: "4"}
+            - {name: MOCK_KV_CACHE_SIZE, value: "64"}
+            - {name: MOCK_TOKENS_PER_BLOCK, value: "16"}
+            - {name: MOCK_MAX_MODEL_LEN, value: "512"}
+            - {name: MOCK_TTFT_MS, value: "50"}
+            - {name: MOCK_ITL_MS, value: "20"}
+            - {name: MOCK_TIME_FACTOR_UNDER_LOAD, value: "2.0"}
+            - {name: HF_HOME, value: /tmp/hf}
+          ports:
+            - {name: vcr, containerPort: 8000}
+          startupProbe:
+            httpGet: {path: /health, port: vcr}
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /health, port: vcr}
+            periodSeconds: 2
+            timeoutSeconds: 2
+          resources:
+            requests: {cpu: 500m, memory: 1Gi}
+            limits: {cpu: "2", memory: 3Gi}
+        - name: recording-proxy
+          image: "__VCR_RECORDER_IMAGE__"
+          imagePullPolicy: Never
+          args: ["18111"]
+          env:
+            - {name: PSR_LISTEN_HOST, value: 0.0.0.0}
+            - {name: PSR_PROXY_MODE, value: backend}
+            - {name: PSR_UPSTREAM, value: "127.0.0.1:8000"}
+            - {name: PSR_RECEIPT_PATH, value: /evidence/backend-small.jsonl}
+          ports:
+            - {name: recording, containerPort: 18111}
+          readinessProbe:
+            httpGet: {path: /readyz, port: recording}
+            periodSeconds: 2
+            timeoutSeconds: 2
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          volumeMounts:
+            - {name: evidence, mountPath: /evidence}
+      volumes:
+        - name: evidence
+          hostPath:
+            path: "__RECEIPTS_NODE_PATH__"
+            type: Directory
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vcr-small
+  namespace: "__NAMESPACE__"
+spec:
+  type: ClusterIP
+  selector: {app: vcr-small}
+  ports:
+    - {name: http, port: 8000, targetPort: recording}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vcr-large
+  namespace: "__NAMESPACE__"
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: vcr-large}
+  template:
+    metadata:
+      labels: {app: vcr-large}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: vcr
+          image: "__VCR_IMAGE__"
+          imagePullPolicy: Never
+          env:
+            - {name: MODEL, value: "Qwen/Qwen3-1.7B"}
+            - {name: VLLM_PORT, value: "8000"}
+            - {name: MOCK_PD_ROLE, value: both}
+            - {name: MOCK_MAX_NUM_SEQS, value: "4"}
+            - {name: MOCK_KV_CACHE_SIZE, value: "64"}
+            - {name: MOCK_TOKENS_PER_BLOCK, value: "16"}
+            - {name: MOCK_MAX_MODEL_LEN, value: "512"}
+            - {name: MOCK_TTFT_MS, value: "50"}
+            - {name: MOCK_ITL_MS, value: "20"}
+            - {name: MOCK_TIME_FACTOR_UNDER_LOAD, value: "2.0"}
+            - {name: HF_HOME, value: /tmp/hf}
+          ports:
+            - {name: vcr, containerPort: 8000}
+          startupProbe:
+            httpGet: {path: /health, port: vcr}
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /health, port: vcr}
+            periodSeconds: 2
+            timeoutSeconds: 2
+          resources:
+            requests: {cpu: 500m, memory: 1Gi}
+            limits: {cpu: "2", memory: 3Gi}
+        - name: recording-proxy
+          image: "__VCR_RECORDER_IMAGE__"
+          imagePullPolicy: Never
+          args: ["18112"]
+          env:
+            - {name: PSR_LISTEN_HOST, value: 0.0.0.0}
+            - {name: PSR_PROXY_MODE, value: backend}
+            - {name: PSR_UPSTREAM, value: "127.0.0.1:8000"}
+            - {name: PSR_RECEIPT_PATH, value: /evidence/backend-large.jsonl}
+          ports:
+            - {name: recording, containerPort: 18112}
+          readinessProbe:
+            httpGet: {path: /readyz, port: recording}
+            periodSeconds: 2
+            timeoutSeconds: 2
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          volumeMounts:
+            - {name: evidence, mountPath: /evidence}
+      volumes:
+        - name: evidence
+          hostPath:
+            path: "__RECEIPTS_NODE_PATH__"
+            type: Directory
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vcr-large
+  namespace: "__NAMESPACE__"
+spec:
+  type: ClusterIP
+  selector: {app: vcr-large}
+  ports:
+    - {name: http, port: 8000, targetPort: recording}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llmd-classifier
+  namespace: "__NAMESPACE__"
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: llmd-classifier}
+  template:
+    metadata:
+      labels: {app: llmd-classifier}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: llmd-classifier
+          image: "__LLMD_IMAGE__"
+          imagePullPolicy: Never
+          env:
+            - {name: LLM_D_SC_LISTEN, value: "0.0.0.0:50051"}
+            - {name: LLM_D_SC_MODEL_DIR, value: /models}
+            - {name: LLM_D_SC_CLASSIFIER, value: complexity}
+          ports:
+            - {name: grpc, containerPort: 50051}
+          startupProbe:
+            tcpSocket: {port: grpc}
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            tcpSocket: {port: grpc}
+            periodSeconds: 2
+          resources:
+            requests: {cpu: 500m, memory: 512Mi}
+            limits: {cpu: "2", memory: 2Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: llmd-classifier
+  namespace: "__NAMESPACE__"
+spec:
+  type: ClusterIP
+  selector: {app: llmd-classifier}
+  ports:
+    - {name: grpc, port: 50051, targetPort: grpc}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: classifier-real
+  namespace: "__NAMESPACE__"
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: classifier-real}
+  template:
+    metadata:
+      labels: {app: classifier-real}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: grpc-recorder
+          image: "__CLASSIFIER_RECORDER_IMAGE__"
+          imagePullPolicy: Never
+          env:
+            - {name: CLASSIFIER_LISTEN, value: "0.0.0.0:50051"}
+            - {name: CLASSIFIER_ADMIN_LISTEN, value: "0.0.0.0:8080"}
+            - {name: CLASSIFIER_UPSTREAM, value: "http://llmd-classifier:50051"}
+            - {name: CLASSIFIER_MODE, value: forward}
+            - {name: CLASSIFIER_RECEIPTS, value: /evidence/classifier-real.jsonl}
+          ports:
+            - {name: grpc, containerPort: 50051}
+            - {name: admin, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /healthz, port: admin}
+            periodSeconds: 2
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          volumeMounts:
+            - {name: evidence, mountPath: /evidence}
+      volumes:
+        - name: evidence
+          hostPath:
+            path: "__RECEIPTS_NODE_PATH__"
+            type: Directory
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: classifier-real
+  namespace: "__NAMESPACE__"
+spec:
+  type: ClusterIP
+  selector: {app: classifier-real}
+  ports:
+    - {name: grpc, port: 50051, targetPort: grpc}
+    - {name: admin, port: 8080, targetPort: admin}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: classifier-stub
+  namespace: "__NAMESPACE__"
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: classifier-stub}
+  template:
+    metadata:
+      labels: {app: classifier-stub}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: grpc-recorder
+          image: "__CLASSIFIER_RECORDER_IMAGE__"
+          imagePullPolicy: Never
+          env:
+            - {name: CLASSIFIER_LISTEN, value: "0.0.0.0:50051"}
+            - {name: CLASSIFIER_ADMIN_LISTEN, value: "0.0.0.0:8080"}
+            - {name: CLASSIFIER_MODE, value: valid}
+            - {name: CLASSIFIER_RECEIPTS, value: /evidence/classifier-stub.jsonl}
+          ports:
+            - {name: grpc, containerPort: 50051}
+            - {name: admin, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /healthz, port: admin}
+            periodSeconds: 2
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          volumeMounts:
+            - {name: evidence, mountPath: /evidence}
+      volumes:
+        - name: evidence
+          hostPath:
+            path: "__RECEIPTS_NODE_PATH__"
+            type: Directory
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: classifier-stub
+  namespace: "__NAMESPACE__"
+spec:
+  type: ClusterIP
+  selector: {app: classifier-stub}
+  ports:
+    - {name: grpc, port: 50051, targetPort: grpc}
+    - {name: admin, port: 8080, targetPort: admin}

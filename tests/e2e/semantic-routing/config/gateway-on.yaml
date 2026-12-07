@@ -1,0 +1,203 @@
+body_limits:
+  max_request_bytes: 1048576
+  max_buffer_bytes: 1048576
+shutdown_drain_delay_secs: 1
+shutdown_timeout_secs: 5
+
+listeners:
+  - name: ordinary
+    address: "0.0.0.0:8080"
+    filter_chains: [ordinary]
+  - name: semantic-pilot-real
+    address: "0.0.0.0:8081"
+    filter_chains: [semantic-pilot-real]
+    automatic_model_selection: true
+  - name: respect-client
+    address: "0.0.0.0:8082"
+    filter_chains: [respect-client]
+  - name: semantic-pilot-fixture
+    address: "0.0.0.0:8083"
+    filter_chains: [semantic-pilot-fixture]
+    automatic_model_selection: true
+
+clusters:
+  - name: vcr-small
+    endpoints: ["vcr-small:8000"]
+  - name: vcr-large
+    endpoints: ["vcr-large:8000"]
+
+filter_chains:
+  - name: ordinary
+    filters:
+      - filter: model_to_header
+        header: X-Gateway-Model-Name
+      - filter: router
+        routes:
+          - path: "/v1/chat/completions"
+            headers:
+              x-gateway-model-name: "Qwen/Qwen3-0.6B"
+            cluster: vcr-small
+          - path: "/v1/chat/completions"
+            headers:
+              x-gateway-model-name: "Qwen/Qwen3-1.7B"
+            cluster: vcr-large
+      - filter: load_balancer
+        clusters:
+          - name: vcr-small
+          - name: vcr-large
+
+  - name: respect-client
+    filters:
+      - filter: model_selection
+        mode: respect_client
+        header: X-Gateway-Model-Name
+      - filter: intelligent_route
+        local_site: semantic-pilot
+        model_header: X-Gateway-Model-Name
+        candidates:
+          - kind: inference_model
+            name: "Qwen/Qwen3-0.6B"
+            site: semantic-pilot
+            cluster: vcr-small
+            fresh: true
+          - kind: inference_model
+            name: "Qwen/Qwen3-1.7B"
+            site: semantic-pilot
+            cluster: vcr-large
+            fresh: true
+      - filter: load_balancer
+        clusters:
+          - name: vcr-small
+          - name: vcr-large
+
+  - name: semantic-pilot-real
+    filters:
+      - filter: basic_auth
+        strip_authorization: true
+        credentials:
+          - username: pilot-user
+            env_var: SEMANTIC_ROUTER_PILOT_PASSWORD
+          - username: denied-user
+            env_var: SEMANTIC_ROUTER_DENIED_PASSWORD
+          - username: empty-user
+            env_var: SEMANTIC_ROUTER_EMPTY_PASSWORD
+          - username: large-only-user
+            env_var: SEMANTIC_ROUTER_LARGE_ONLY_PASSWORD
+      - filter: model_selection
+        mode: auto_route
+        header: X-Gateway-Model-Name
+        semantic:
+          classifier:
+            endpoint: http://classifier-real:50051
+            timeout_ms: 1000
+            max_concurrent_requests: 1
+            max_request_bytes: 65536
+            max_response_bytes: 32768
+            tokenizer_path: /var/lib/semantic-classifier/tokenizer.json
+            tokenizer_sha256: 851ca67100d372ca3ae031a6abd168f53489eebfd7d89523f35c5c9b4d372c3c
+            max_input_tokens: 256
+            classifier_id: complexity
+            model_revision: c5f55ef419d268ba843c544dc00988d1e9878044
+            tokenizer_revision: c5f55ef419d268ba843c544dc00988d1e9878044
+            taxonomy_revision: scr-default-anchors-v1
+          disclosure_subjects: [pilot-user, empty-user, large-only-user]
+          model_entitlements:
+            pilot-user: ["Qwen/Qwen3-0.6B", "Qwen/Qwen3-1.7B"]
+            denied-user: ["Qwen/Qwen3-0.6B", "Qwen/Qwen3-1.7B"]
+            empty-user: []
+            large-only-user: ["Qwen/Qwen3-1.7B"]
+          label_to_model:
+            SIMPLE: "Qwen/Qwen3-0.6B"
+            MEDIUM: "Qwen/Qwen3-0.6B"
+            COMPLEX: "Qwen/Qwen3-1.7B"
+            REASONING: "Qwen/Qwen3-1.7B"
+          fallback_model: "Qwen/Qwen3-0.6B"
+          fallback_on_abstain: true
+          fallback_on_timeout: true
+          max_output_tokens: 128
+      - filter: intelligent_route
+        local_site: semantic-pilot
+        model_header: X-Gateway-Model-Name
+        candidates:
+          - kind: inference_model
+            name: "Qwen/Qwen3-0.6B"
+            site: semantic-pilot
+            cluster: vcr-small
+            fresh: true
+          - kind: inference_model
+            name: "Qwen/Qwen3-1.7B"
+            site: semantic-pilot
+            cluster: vcr-large
+            fresh: true
+      - filter: load_balancer
+        clusters:
+          - name: vcr-small
+          - name: vcr-large
+
+  - name: semantic-pilot-fixture
+    filters:
+      - filter: basic_auth
+        strip_authorization: true
+        credentials:
+          - username: pilot-user
+            env_var: SEMANTIC_ROUTER_PILOT_PASSWORD
+          - username: denied-user
+            env_var: SEMANTIC_ROUTER_DENIED_PASSWORD
+          - username: empty-user
+            env_var: SEMANTIC_ROUTER_EMPTY_PASSWORD
+          - username: large-only-user
+            env_var: SEMANTIC_ROUTER_LARGE_ONLY_PASSWORD
+      - filter: model_selection
+        mode: auto_route
+        header: X-Gateway-Model-Name
+        semantic:
+          classifier:
+            endpoint: http://classifier-stub:50051
+            timeout_ms: 3000
+            max_concurrent_requests: 1
+            max_request_bytes: 65536
+            max_response_bytes: 32768
+            tokenizer_path: /var/lib/semantic-classifier/tokenizer.json
+            tokenizer_sha256: 851ca67100d372ca3ae031a6abd168f53489eebfd7d89523f35c5c9b4d372c3c
+            max_input_tokens: 256
+            classifier_id: complexity
+            model_revision: c5f55ef419d268ba843c544dc00988d1e9878044
+            tokenizer_revision: c5f55ef419d268ba843c544dc00988d1e9878044
+            taxonomy_revision: scr-default-anchors-v1
+          disclosure_subjects: [pilot-user, empty-user, large-only-user]
+          model_entitlements:
+            pilot-user: ["Qwen/Qwen3-0.6B", "Qwen/Qwen3-1.7B"]
+            denied-user: ["Qwen/Qwen3-0.6B", "Qwen/Qwen3-1.7B"]
+            empty-user: []
+            large-only-user: ["Qwen/Qwen3-1.7B"]
+          label_to_model:
+            SIMPLE: "Qwen/Qwen3-0.6B"
+            MEDIUM: "Qwen/Qwen3-0.6B"
+            COMPLEX: "Qwen/Qwen3-1.7B"
+            REASONING: "Qwen/Qwen3-1.7B"
+          fallback_model: "Qwen/Qwen3-0.6B"
+          fallback_on_abstain: true
+          fallback_on_timeout: true
+          max_output_tokens: 128
+      - filter: intelligent_route
+        local_site: semantic-pilot
+        model_header: X-Gateway-Model-Name
+        candidates:
+          - kind: inference_model
+            name: "Qwen/Qwen3-0.6B"
+            site: semantic-pilot
+            cluster: vcr-small
+            fresh: true
+          - kind: inference_model
+            name: "Qwen/Qwen3-1.7B"
+            site: semantic-pilot
+            cluster: vcr-large
+            fresh: true
+      - filter: load_balancer
+        clusters:
+          - name: vcr-small
+          - name: vcr-large
+
+insecure_options:
+  allow_private_endpoints: true
+  allow_private_upstreams: true

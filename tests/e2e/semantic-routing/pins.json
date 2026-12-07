@@ -1,0 +1,35 @@
+{
+  "classifier": {
+    "repository": "https://github.com/llm-d-incubation/llm-d-semantic-classifier.git",
+    "revision": "e660fff96a5c4a4f1c98e02e2220c4f29689fe25",
+    "binary": "llm-d-sc-server",
+    "signal": "complexity",
+    "taxonomy_revision": "scr-default-anchors-v1"
+  },
+  "model": {
+    "repository": "cnuland/llm-d-sc-complexity",
+    "revision": "c5f55ef419d268ba843c544dc00988d1e9878044",
+    "artifacts": "artifacts.sha256"
+  },
+  "proto": {
+    "classifier_source_path": "proto/classify.proto",
+    "classifier_source_sha256": "944a728f5d525d824d93dc5883268c4b5f922ade1b6278f99befbd9ed4cdfd2b",
+    "classifier_descriptor_sha256": "354df8c3a4450fa1ccec45f904e9226d956ed8b66fe0255ae82be305335ee10e",
+    "health_source_path": "proto/health.proto",
+    "health_source_sha256": "564f28359d689039a2444ba8458afcff7f6ea7471b99fe438acc5f48267c5898",
+    "recorder_fixture_path": "fixtures/classifier-recorder/proto/classify.proto",
+    "recorder_fixture_sha256": "735b363f8d1205131e5092b4908ad88b556fc2c825ac26d38f566a9814f06ce2",
+    "recorder_fixture_descriptor_sha256": "5380302c092bf6ec8e1f2cf0c15ce169a1fb0da77a9073b8a2666212ce8b200e"
+  },
+  "protoc": {
+    "version": "libprotoc 3.13.0",
+    "sha256": "ddba79974e1329d6c53bf6a61decb1ca05fcb270ff9e75400389b8908efcce8a"
+  },
+  "images": {
+    "kind_node": "kindest/node:v1.35.0@sha256:986401fce0e567a9860075ba9df8c8459bd99a35f79024d8a682773fb40f0753",
+    "vllm_vcr": "ghcr.io/neuralmagic/vllm-vcr@sha256:cf98f91f12210893f63b3afd3b1ea5bd3c35640379ce2bbf702a4cefddf9e5a4",
+    "rust_builder": "rust:1.96.0-bookworm@sha256:5e2214abe154fe26e39f64488952e5c991eeed1d6d6da7cc8381ae83927f0cfc",
+    "debian_runtime": "debian@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d",
+    "python_recorder": "python@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64"
+  }
+}

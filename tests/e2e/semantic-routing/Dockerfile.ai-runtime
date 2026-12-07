@@ -1,0 +1,11 @@
+FROM debian@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates libssl3t64 passwd \
+    && useradd --system --uid 10001 --home-dir /nonexistent --shell /usr/sbin/nologin praxis \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --chown=0:0 --chmod=0555 praxis-ai /usr/local/bin/praxis-ai
+
+USER praxis:praxis
+ENTRYPOINT ["/usr/local/bin/praxis-ai"]

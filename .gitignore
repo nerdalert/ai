@@ -9,6 +9,7 @@ rust_out
 **/*.db-shm
 **/*.db-wal
 **/postgres.rs.tmp*
+tests/e2e/semantic-routing/artifacts/
 
 # Rustfmt backup files
 **/*.rs.bk

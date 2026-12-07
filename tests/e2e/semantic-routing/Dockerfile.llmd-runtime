@@ -1,0 +1,16 @@
+FROM debian@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --chown=0:0 --chmod=0555 llm-d-sc-server /usr/local/bin/llm-d-sc
+COPY --chown=65534:65534 model/ /models/
+
+ENV LLM_D_SC_LISTEN=0.0.0.0:50051 \
+    LLM_D_SC_MODEL_DIR=/models \
+    LLM_D_SC_CLASSIFIER=complexity
+
+USER 65534:65534
+EXPOSE 50051
+ENTRYPOINT ["/usr/local/bin/llm-d-sc"]

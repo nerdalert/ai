@@ -52,6 +52,8 @@ mod pins;
 #[cfg(feature = "dev")]
 mod port;
 #[cfg(feature = "dev")]
+mod semantic_routing_e2e;
+#[cfg(feature = "dev")]
 mod sync_example_readme;
 #[cfg(feature = "dev")]
 mod sync_inference_readme;
@@ -219,6 +221,10 @@ enum Command {
 
     /// Drive the Praxis AI listener probes on a FIPS host.
     Fips(fips::Args),
+
+    /// Prepare and run the repository-owned semantic-routing E2E qualification.
+    #[cfg(feature = "dev")]
+    E2e(semantic_routing_e2e::E2eArgs),
 }
 
 // -----------------------------------------------------------------------------
@@ -232,6 +238,8 @@ fn main() {
         Command::Fips(args) => fips::run(args),
         #[cfg(feature = "pins")]
         Command::CheckPins(args) => pins::run_check(&args),
+        #[cfg(feature = "dev")]
+        Command::E2e(args) => semantic_routing_e2e::run(args),
         #[cfg(feature = "dev")]
         command => run_dev(command),
     }

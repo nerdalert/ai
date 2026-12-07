@@ -1,0 +1,12 @@
+FROM rust:1.96.0-bookworm@sha256:5e2214abe154fe26e39f64488952e5c991eeed1d6d6da7cc8381ae83927f0cfc AS builder
+
+WORKDIR /src
+COPY evidence/fixtures/classifier-recorder/Cargo.toml evidence/fixtures/classifier-recorder/Cargo.lock evidence/fixtures/classifier-recorder/build.rs ./
+COPY evidence/fixtures/classifier-recorder/proto ./proto
+COPY evidence/fixtures/classifier-recorder/src ./src
+RUN cargo build --locked --release
+
+FROM debian@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d
+COPY --from=builder /src/target/release/semantic-classifier-recorder /usr/local/bin/semantic-classifier-recorder
+USER 65534:65534
+ENTRYPOINT ["/usr/local/bin/semantic-classifier-recorder"]
