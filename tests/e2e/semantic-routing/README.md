@@ -207,3 +207,8 @@ typed timeout and error behavior, ordered history, backend model and output
 cap, and progressive SSE. The optional llm-d lane retains its own rollback
 and cancellation tests. Joined native cancellation and endpoint accounting
 require a separate explicit verdict.
+
+To run the same xtask without compiling unrelated developer subcommands, use
+`cargo run --locked -p xtask --no-default-features --features semantic-routing-e2e -- e2e semantic-routing`
+followed by the normal subcommand and flags. The Kind runner still builds the
+actual gateway and classifier binaries.

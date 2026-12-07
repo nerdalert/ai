@@ -16,6 +16,7 @@ publish = false
 default = ["dev"]
 dev = [
     "pins",
+    "semantic-routing-e2e",
     "dep:chrono",
     "dep:praxis-ai",
     "dep:praxis-ai-apis",
@@ -24,7 +25,6 @@ dev = [
     "dep:quote",
     "dep:reqwest",
     "dep:serde_yaml",
-    "dep:sha2",
     "dep:syn",
     "dep:tokio",
     "dep:tracing",
@@ -36,6 +36,8 @@ dev = [
 # `check-pins` alone: parses the pin manifests without compiling the proxy, so
 # the GPU workflow's `pins` job stays fast.
 pins = ["dep:toml"]
+# The semantic routing runner delegates proxy builds to its shell recipe.
+semantic-routing-e2e = ["dep:sha2"]
 # Opt-in experimental OpenAI implementations used by conformance reports and
 # developer proxies. Does not affect default workspace builds.
 openai-all = ["dev", "praxis-ai/openai-all", "praxis-ai-apis/openai-all", "praxis-test-utils/openai-all"]

@@ -57,8 +57,9 @@ Optional:
   --keep-cluster           Keep this run's cluster and private temporary kubeconfig for diagnosis
 
 The command builds source-matched images, deploys the real classifier and VCRs,
-runs the mode matrix, exercises emergency disclosure stop and respect_client
-rollback, captures evidence, and removes only resources whose run ownership it verifies.
+runs the selected classifier mode matrix, captures evidence, and removes only
+resources whose run ownership it verifies. The llm-d lane also covers the
+emergency disclosure stop and respect_client rollback.
 EOF
 }
 
