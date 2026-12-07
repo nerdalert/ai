@@ -211,10 +211,22 @@ fn verify_tokenizer_test_environment(e2e: &Path, script: &str) -> Result<(), Str
     if !script.contains(runner_assignment) {
         return Err("Kind runner must point semantic-classifier tests at the prepared tokenizer".to_owned());
     }
+    let boundary_test = "inference::model_selection::tests::real_tokenizer_boundary_is_checked_before_classification";
+    if !script.contains(boundary_test) || !script.contains("--ignored --exact --nocapture") {
+        return Err("Kind runner must execute the ignored real-tokenizer 256/257 boundary test".to_owned());
+    }
+    if !script.contains("qualify_multiturn_kind.py\" tokenizer-boundary") {
+        return Err(
+            "Kind runner must send generated tokenizer-boundary bodies through the deployed gateway".to_owned(),
+        );
+    }
     let readme = fs::read_to_string(e2e.join("README.md")).map_err(|error| error.to_string())?;
     if !readme.contains("SEMANTIC_CLASSIFIER_TOKENIZER_PATH=/var/tmp/praxis-semantic-routing-artifacts/tokenizer.json")
     {
         return Err("README fast checks must show the tokenizer environment required by classifier tests".to_owned());
+    }
+    if !readme.contains("real_tokenizer_boundary_is_checked_before_classification") {
+        return Err("README must document the real-tokenizer boundary regression".to_owned());
     }
     Ok(())
 }

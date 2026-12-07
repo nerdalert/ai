@@ -100,6 +100,16 @@ classifier observes cancellation while a sibling HTTP/2 exchange continues.
 These are local AI/Core regressions; their evidence is reported separately
 from Kind traffic.
 
+The run also port-forwards the deployed real classifier only to the local test
+process and executes the ignored
+`real_tokenizer_boundary_is_checked_before_classification` test with the
+prepared tokenizer. The test saves the actual boundary bodies; the runner then
+sends both through the deployed pilot listener. It requires exactly 256 IDs to
+reach the real classifier and one expected backend, while the 257-ID request is
+rejected with zero classifier and backend receipts. Evidence is in
+`tokenizer-boundary.log`, `tokenizer-boundary-receipt.json`, and
+`tokenizer-boundary-gateway.json`.
+
 ## Evidence and failure triage
 
 The evidence directory contains `summary.json`, `run-report.md`, exact source
@@ -151,6 +161,12 @@ SEMANTIC_CLASSIFIER_TOKENIZER_PATH=/var/tmp/praxis-semantic-routing-artifacts/to
   cargo test --locked -p praxis-tests-integration --test suite \
   --features semantic-classifier -- \
   examples::model_selection::model_selection_history_validation_deadline_does_not_use_timeout_fallback --exact
+# Run with the pinned classifier reachable at 127.0.0.1:50051.
+SEMANTIC_CLASSIFIER_ENDPOINT=http://127.0.0.1:50051 \
+SEMANTIC_CLASSIFIER_TOKENIZER_PATH=/var/tmp/praxis-semantic-routing-artifacts/tokenizer.json \
+  cargo test --locked -p praxis-ai-filters --features semantic-classifier --lib \
+  inference::model_selection::tests::real_tokenizer_boundary_is_checked_before_classification \
+  -- --ignored --exact --nocapture
 ```
 
 The full Kind command rebuilds the feature-off and feature-on gateway images

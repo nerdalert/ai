@@ -261,12 +261,17 @@ result_files = [
     "rollout-hold.result.json",
     "qualification-after-rollout.json",
     "classifier-admission-races.log",
+    "tokenizer-boundary.log",
+    "tokenizer-boundary-receipt.json",
+    "tokenizer-boundary-gateway.log",
+    "tokenizer-boundary-gateway.json",
     "history-validation-deadline-regression.log",
     "http2-sibling-regression.log",
 ]
 files = [name for name in result_files if (root / name).is_file()]
 read_text = lambda name: (root / name).read_text(encoding="utf-8") if (root / name).is_file() else ""
 passed = outcome == "passed"
+tokenizer_gateway = json.loads(read_text("tokenizer-boundary-gateway.json")) if (root / "tokenizer-boundary-gateway.json").is_file() else {}
 cases = {
     "feature_off_build_and_default_listener": "passed" if passed and (root / "build-ai-feature-off.log").is_file() else "failed",
     "feature_on_build_and_opt_in_listener": "passed" if passed and (root / "build-ai-feature-on.log").is_file() else "failed",
@@ -274,6 +279,7 @@ cases = {
     "real_full_history_and_backend_receipts": "passed" if passed and (root / "history-evaluation.json").is_file() else "failed",
     "timeouts_fallback_and_remote_statuses": "passed" if passed and "remote_timeout_like_statuses_no_fallback" in read_text("qualification-before-rollout.json") else "failed",
     "classifier_admission_tokenizer_deadline_and_remote_status_unit_tests": "not_run" if not (root / "classifier-admission-races.log").is_file() else "passed" if all(name in read_text("classifier-admission-races.log") for name in ["canceled_tokenizer_keeps_its_slot_until_the_blocking_worker_stops", "admission_limit_and_client_cancellation_release_the_classifier_slot", "received_remote_timeout_status_stays_remote_after_the_local_deadline"]) else "failed",
+    "real_tokenizer_256_257_boundary": "passed" if passed and "accepted=256 IDs; first rejected=257 IDs" in read_text("tokenizer-boundary.log") and tokenizer_gateway.get("accepted_token_ids") == 256 and tokenizer_gateway.get("rejected_token_ids") == 257 and tokenizer_gateway.get("accepted_classifier_calls") == 1 and tokenizer_gateway.get("accepted_backend_receipts") == 1 and tokenizer_gateway.get("rejected_classifier_calls") == 0 and tokenizer_gateway.get("rejected_backend_receipts") == 0 and tokenizer_gateway.get("rejected_request_dispatched") is False else "failed",
     "gateway_history_validation_deadline_zero_dispatch": "not_run" if not (root / "history-validation-deadline-regression.log").is_file() else "passed" if "1 passed; 0 failed" in read_text("history-validation-deadline-regression.log") else "failed",
     "ordinary_resource_isolation_and_http1_disconnect": "passed" if passed and (root / "ordinary-resource-isolation.json").is_file() else "failed",
     "http2_reset_with_healthy_sibling_local_integration": "passed" if "1 passed; 0 failed" in read_text("http2-sibling-regression.log") else "failed",
@@ -318,6 +324,8 @@ summary = {
         "history_and_boundaries": "history-evaluation.json",
         "timeouts_fallback_and_saturation": "qualification-before-rollout.json",
         "classifier_tokenizer_and_status_races": "classifier-admission-races.log",
+        "real_tokenizer_256_257_boundary": ["tokenizer-boundary.log", "tokenizer-boundary-receipt.json", "tokenizer-boundary-gateway.log", "tokenizer-boundary-gateway.json"],
+        "generated_tokenizer_boundary_bodies": ["tokenizer-256.json", "tokenizer-257.json"],
         "gateway_preflight_deadline": "history-validation-deadline-regression.log",
         "ordinary_resource_isolation": "ordinary-resource-isolation.json",
         "emergency_disclosure_stop": "emergency-disclosure-stop.json",
@@ -822,12 +830,12 @@ for service in services:
 print(f"PASS: all {len(services)} gateway, classifier, and VCR Services are internal ClusterIP Services.")
 PY
 
-read -r PORT_OFF PORT_ON PORT_RESPECT PORT_REAL PORT_STUB PORT_STUB_ADMIN PORT_VCR_SMALL PORT_VCR_LARGE < <(python3 - <<'PY'
+read -r PORT_OFF PORT_ON PORT_RESPECT PORT_REAL PORT_STUB PORT_STUB_ADMIN PORT_VCR_SMALL PORT_VCR_LARGE PORT_CLASSIFIER_REAL < <(python3 - <<'PY'
 import socket
 
 sockets = []
 ports = []
-for _ in range(8):
+for _ in range(9):
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     sockets.append(sock)
@@ -845,6 +853,65 @@ start_port_forward on-fixture-pilot gateway-on "$PORT_STUB" 8083
 start_port_forward classifier-stub-admin classifier-stub "$PORT_STUB_ADMIN" 8080
 start_port_forward vcr-small vcr-small "$PORT_VCR_SMALL" 8000
 start_port_forward vcr-large vcr-large "$PORT_VCR_LARGE" 8000
+start_port_forward classifier-real classifier-real "$PORT_CLASSIFIER_REAL" 50051
+
+echo "Running the real tokenizer boundary test against the deployed pinned classifier."
+TOKENIZER_RECEIPTS="$EVIDENCE_DIR/receipts/classifier-real.jsonl"
+TOKENIZER_REQUESTS_BEFORE="$(python3 - "$TOKENIZER_RECEIPTS" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+if not path.exists():
+    print(0)
+else:
+    print(sum(json.loads(line).get("event") == "request" for line in path.read_text().splitlines() if line))
+PY
+)"
+[[ "$TOKENIZER_REQUESTS_BEFORE" == 0 ]] || { echo "Real classifier received requests before the isolated tokenizer boundary regression."; exit 1; }
+(cd "$AI_CHECKOUT" && SEMANTIC_CLASSIFIER_ENDPOINT="http://127.0.0.1:$PORT_CLASSIFIER_REAL" \
+  SEMANTIC_ROUTER_BOUNDARY_BODY_DIR="$EVIDENCE_DIR" \
+  cargo test --locked -p praxis-ai-filters --features semantic-classifier --lib \
+  inference::model_selection::tests::real_tokenizer_boundary_is_checked_before_classification \
+  -- --ignored --exact --nocapture) \
+  2>&1 | tee "$EVIDENCE_DIR/tokenizer-boundary.log"
+if ! rg -q 'test inference::model_selection::tests::real_tokenizer_boundary_is_checked_before_classification \.\.\. ok' \
+  "$EVIDENCE_DIR/tokenizer-boundary.log" || \
+  ! rg -q 'real tokenizer input boundary: accepted=256 IDs; first rejected=257 IDs' \
+  "$EVIDENCE_DIR/tokenizer-boundary.log"; then
+  echo "Real tokenizer boundary did not execute and pass at exactly 256/257 IDs."
+  exit 1
+fi
+[[ -s "$EVIDENCE_DIR/tokenizer-256.json" && -s "$EVIDENCE_DIR/tokenizer-257.json" ]] \
+  || { echo "The real tokenizer test did not save both gateway boundary request bodies."; exit 1; }
+python3 - "$TOKENIZER_RECEIPTS" "$EVIDENCE_DIR/tokenizer-boundary-receipt.json" "$TOKENIZER_REQUESTS_BEFORE" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+receipt_path, output_path = map(Path, sys.argv[1:3])
+before = int(sys.argv[3])
+events = [json.loads(line) for line in receipt_path.read_text().splitlines() if line]
+requests = [event for event in events if event.get("event") == "request"]
+assert len(requests) == before + 1, (
+    f"expected one real classifier request for the 256-ID body and none for 257 IDs; "
+    f"request count changed from {before} to {len(requests)}"
+)
+request = requests[-1]
+assert request.get("context_completeness") == "Full", request
+assert request.get("signals") == ["complexity"], request
+output_path.write_text(json.dumps({
+    "accepted_token_ids": 256,
+    "first_rejected_token_ids": 257,
+    "classifier_request_count_before": before,
+    "classifier_request_count_after": len(requests),
+    "accepted_request_id": request["request_id"],
+    "accepted_context_chars": len(request["context"]),
+    "rejected_request_dispatched": False,
+}, indent=2, sort_keys=True) + "\n")
+print(f"PASS: one 256-ID request reached llm-d; 257-ID request was rejected before classifier dispatch ({request['request_id']}).")
+PY
 
 python3 - "$PORT_VCR_SMALL" "$PORT_VCR_LARGE" <<'PY' | tee "$EVIDENCE_DIR/vcr-model-identities.txt"
 import json
@@ -866,6 +933,8 @@ export GATEWAY_REAL_AUTO_PORT="$PORT_REAL"
 export GATEWAY_STUB_AUTO_PORT="$PORT_STUB"
 export CLASSIFIER_STUB_ADMIN_URL="http://127.0.0.1:$PORT_STUB_ADMIN"
 export QUALIFICATION_REPORT_DIR="$EVIDENCE_DIR"
+python3 "$SCRIPT_DIR/fixtures/qualify_multiturn_kind.py" tokenizer-boundary \
+  2>&1 | tee "$EVIDENCE_DIR/tokenizer-boundary-gateway.log"
 python3 "$SCRIPT_DIR/fixtures/qualify_multiturn_kind.py" pre 2>&1 | tee "$EVIDENCE_DIR/mode-matrix.log"
 
 ON_CONFIG_SHA="$(sha256sum "$CONFIG_DIR/gateway-on.yaml" | cut -d' ' -f1)"

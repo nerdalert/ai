@@ -826,6 +826,100 @@ def run_history_evaluation(summary: dict[str, Any]) -> None:
         )
 
 
+def run_tokenizer_boundary_gateway() -> dict[str, Any]:
+    def load_boundary_body(token_ids: int, request_id: str) -> tuple[bytes, dict[str, Any]]:
+        payload = json.loads((EVIDENCE / f"tokenizer-{token_ids}.json").read_text(encoding="utf-8"))
+        payload["user"] = request_id
+        payload["model"] = SMALL_MODEL
+        payload.pop("max_tokens", None)
+        payload["max_completion_tokens"] = 8
+        payload["stream"] = False
+        return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode(), payload
+
+    accepted_id = "tokenizer-boundary-256"
+    accepted_body, accepted_payload = load_boundary_body(256, accepted_id)
+    before = totals()
+    status, _headers, response, elapsed = request_body(
+        PORT_REAL, accepted_body, username="pilot-user", request_id=accepted_id
+    )
+    if status != 200:
+        raise AssertionError(f"256-token gateway request returned {status}: {response[:300]!r}")
+    after = totals()
+    if after["real_classifier"] != before["real_classifier"] + 1:
+        raise AssertionError(
+            f"256-token gateway request must make one classifier call, got {before['real_classifier']} -> {after['real_classifier']}"
+        )
+    new_classifier_requests = class_rows("real", "request")[before["real_classifier"] :]
+    if len(new_classifier_requests) != 1:
+        raise AssertionError(f"256-token request had {len(new_classifier_requests)} classifier receipts")
+    classifier_request, classifier_response = classifier_pair("real", new_classifier_requests[0]["request_id"])
+    expected_context = serialize_history(accepted_payload["messages"])
+    if classifier_request.get("context") != expected_context:
+        raise AssertionError("256-token FULL history changed between gateway validation and classifier disclosure")
+    if classifier_request.get("context_completeness") != "Full" or classifier_request.get("session_id") != "":
+        raise AssertionError(f"256-token classifier request did not preserve stateless FULL contract: {classifier_request!r}")
+    if classifier_response.get("status") != "Ok" or classifier_response.get("model_revision") != REVISION:
+        raise AssertionError(f"256-token classifier response was not valid for the pinned model: {classifier_response!r}")
+    ranked = classifier_response.get("ranked", [])
+    if not ranked or ranked[0].get("label") not in MODEL_BY_LABEL:
+        raise AssertionError(f"256-token classifier returned no supported top label: {classifier_response!r}")
+    expected_model = MODEL_BY_LABEL[ranked[0]["label"]]
+    backend = assert_one_backend(
+        before,
+        expected_model,
+        expected_request_id=accepted_id,
+        expected_messages=accepted_payload["messages"],
+        expected_non_model_payload={key: value for key, value in accepted_payload.items() if key != "model"},
+    )
+    _raw, wire = decoded_backend(backend)
+    if wire.get("max_completion_tokens") != 8:
+        raise AssertionError(f"256-token request changed the exact output cap on the wire: {wire!r}")
+
+    rejected_id = "tokenizer-boundary-257"
+    rejected_body, _rejected_payload = load_boundary_body(257, rejected_id)
+    before_rejected = totals()
+    rejected_status, _headers, rejected_response, _elapsed = request_body(
+        PORT_REAL, rejected_body, username="pilot-user", request_id=rejected_id
+    )
+    after_rejected = totals()
+    if rejected_status != 413:
+        raise AssertionError(f"257-token gateway request returned {rejected_status}, expected 413: {rejected_response[:300]!r}")
+    if after_rejected != before_rejected:
+        raise AssertionError(f"257-token request dispatched to classifier or backend: {before_rejected} -> {after_rejected}")
+
+    result = {
+        "result": "passed",
+        "accepted_token_ids": 256,
+        "rejected_token_ids": 257,
+        "accepted_gateway_status": status,
+        "accepted_classifier_calls": after["real_classifier"] - before["real_classifier"],
+        "accepted_backend_receipts": (after["small_backend"] - before["small_backend"])
+        + (after["large_backend"] - before["large_backend"]),
+        "accepted_request_id": accepted_id,
+        "requested_model": SMALL_MODEL,
+        "effective_model": expected_model,
+        "forwarded_model": wire["model"],
+        "forwarded_output_cap": wire["max_completion_tokens"],
+        "classifier_request_id": classifier_request["request_id"],
+        "classifier_label": ranked[0]["label"],
+        "classifier_context_completeness": classifier_request["context_completeness"],
+        "classifier_session_id": classifier_request["session_id"],
+        "classifier_context_matches_full_history": True,
+        "backend_receipt": backend,
+        "accepted_elapsed_ms": elapsed * 1000,
+        "rejected_gateway_status": rejected_status,
+        "rejected_classifier_calls": after_rejected["real_classifier"] - before_rejected["real_classifier"],
+        "rejected_backend_receipts": (after_rejected["small_backend"] - before_rejected["small_backend"])
+        + (after_rejected["large_backend"] - before_rejected["large_backend"]),
+        "rejected_request_dispatched": False,
+    }
+    (EVIDENCE / "tokenizer-boundary-gateway.json").write_text(
+        json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    print("TOKENIZER_BOUNDARY_GATEWAY " + json.dumps(result, sort_keys=True))
+    return result
+
+
 def run_pre_rollback() -> dict[str, Any]:
     summary: dict[str, Any] = {"result": "running", "checks": []}
     RECEIPTS.mkdir(parents=True, exist_ok=True)
@@ -1440,8 +1534,10 @@ def main() -> None:
         run_resume_after_emergency_stop()
     elif stage == "post":
         run_post_rollback()
+    elif stage == "tokenizer-boundary":
+        run_tokenizer_boundary_gateway()
     else:
-        raise SystemExit("stage must be pre, emergency-stop, resume-auto, hold-rollout, or post")
+        raise SystemExit("stage must be pre, tokenizer-boundary, emergency-stop, resume-auto, hold-rollout, or post")
 
 
 if __name__ == "__main__":

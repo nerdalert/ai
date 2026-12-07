@@ -1148,16 +1148,27 @@ async fn real_tokenizer_boundary_is_checked_before_classification() {
         accepted_tokens, 256,
         "the generated boundary case must fill the tokenizer input"
     );
-    assert!(over_limit_tokens > 256);
+    assert_eq!(
+        over_limit_tokens, 257,
+        "the first rejected request must exceed the accepted boundary by one tokenizer ID"
+    );
+    let accepted_body = accepted_body.unwrap();
+    let over_limit_body = over_limit_body.unwrap();
+    if let Some(output_dir) = std::env::var_os("SEMANTIC_ROUTER_BOUNDARY_BODY_DIR") {
+        let output_dir = std::path::PathBuf::from(output_dir);
+        std::fs::create_dir_all(&output_dir).unwrap();
+        std::fs::write(output_dir.join("tokenizer-256.json"), accepted_body.as_ref()).unwrap();
+        std::fs::write(output_dir.join("tokenizer-257.json"), over_limit_body.as_ref()).unwrap();
+    }
     let filter = real_classifier_filter();
-    let (action, _, evidence) = run_real_filter(filter.as_ref(), accepted_body.unwrap()).await;
+    let (action, _, evidence) = run_real_filter(filter.as_ref(), accepted_body).await;
     assert!(matches!(action, FilterAction::Continue));
     assert!(
         evidence.is_some(),
         "the full 256-token context must reach the classifier"
     );
 
-    let (action, model, evidence) = run_real_filter(filter.as_ref(), over_limit_body.unwrap()).await;
+    let (action, model, evidence) = run_real_filter(filter.as_ref(), over_limit_body).await;
     let FilterAction::Reject(rejection) = action else {
         panic!("history above 256 tokenizer IDs was classified")
     };
