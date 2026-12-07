@@ -192,6 +192,7 @@ fn verify_repository_contract(repository: &Path) -> Result<(), String> {
 
     verify_recording_proto_digest(&e2e, &pins)?;
     verify_no_workspace_paths(&script)?;
+    verify_tokenizer_test_environment(&e2e, &script)?;
     verify_image_pins(&e2e, &pins)?;
     verify_protocol_digest_pins(&pins, &script)?;
     verify_artifact_lock_contract(&e2e)?;
@@ -201,6 +202,20 @@ fn verify_repository_contract(repository: &Path) -> Result<(), String> {
         "Classifier proto SHA-256: {}",
         sha256_file(&e2e.join("fixtures/classifier-recorder/proto/classify.proto"))?
     );
+    Ok(())
+}
+
+/// Keep feature-gated tokenizer tests tied to the prepared, pinned artifact.
+fn verify_tokenizer_test_environment(e2e: &Path, script: &str) -> Result<(), String> {
+    let runner_assignment = "export SEMANTIC_CLASSIFIER_TOKENIZER_PATH=\"$MODEL_DIR/tokenizer.json\"";
+    if !script.contains(runner_assignment) {
+        return Err("Kind runner must point semantic-classifier tests at the prepared tokenizer".to_owned());
+    }
+    let readme = fs::read_to_string(e2e.join("README.md")).map_err(|error| error.to_string())?;
+    if !readme.contains("SEMANTIC_CLASSIFIER_TOKENIZER_PATH=/var/tmp/praxis-semantic-routing-artifacts/tokenizer.json")
+    {
+        return Err("README fast checks must show the tokenizer environment required by classifier tests".to_owned());
+    }
     Ok(())
 }
 

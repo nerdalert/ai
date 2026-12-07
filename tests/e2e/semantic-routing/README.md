@@ -137,12 +137,15 @@ generated ConfigMap or Kubernetes Secret manifest into a public artifact.
 ```sh
 cargo xtask e2e semantic-routing preflight
 cargo test -p xtask semantic_routing_e2e::tests -- --nocapture
-cargo test --locked -p praxis-ai-filters --features semantic-classifier --lib \
+SEMANTIC_CLASSIFIER_TOKENIZER_PATH=/var/tmp/praxis-semantic-routing-artifacts/tokenizer.json \
+  cargo test --locked -p praxis-ai-filters --features semantic-classifier --lib \
   inference::semantic_classifier::tests -- --nocapture
-cargo test --locked -p praxis-tests-integration --test suite \
+SEMANTIC_CLASSIFIER_TOKENIZER_PATH=/var/tmp/praxis-semantic-routing-artifacts/tokenizer.json \
+  cargo test --locked -p praxis-tests-integration --test suite \
   --features semantic-classifier -- \
   examples::model_selection::http2_reset_cancels_only_its_auto_request_and_keeps_a_sibling_stream_healthy --exact
-cargo test --locked -p praxis-tests-integration --test suite \
+SEMANTIC_CLASSIFIER_TOKENIZER_PATH=/var/tmp/praxis-semantic-routing-artifacts/tokenizer.json \
+  cargo test --locked -p praxis-tests-integration --test suite \
   --features semantic-classifier -- \
   examples::model_selection::model_selection_history_validation_deadline_does_not_use_timeout_fallback --exact
 ```

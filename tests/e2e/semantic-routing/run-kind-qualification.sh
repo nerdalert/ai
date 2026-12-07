@@ -584,6 +584,7 @@ done
 MODEL_DIR="$ARTIFACT_DIR"
 [[ -s "$MODEL_DIR/model.safetensors" && -s "$MODEL_DIR/tokenizer.json" ]] || { echo "Pinned model or tokenizer artifact is missing."; exit 1; }
 (cd "$MODEL_DIR" && sha256sum -c "$SCRIPT_DIR/artifacts.sha256") | tee "$EVIDENCE_DIR/classifier-artifact-verification.txt"
+export SEMANTIC_CLASSIFIER_TOKENIZER_PATH="$MODEL_DIR/tokenizer.json"
 cp "$SCRIPT_DIR/artifacts.sha256" "$EVIDENCE_DIR/classifier-artifact-sha256.txt"
 sha256sum "$MODEL_DIR/tokenizer.json" >"$EVIDENCE_DIR/classifier-tokenizer.sha256"
 sha256sum "$MODEL_DIR/model.safetensors" >"$EVIDENCE_DIR/classifier-model.sha256"
