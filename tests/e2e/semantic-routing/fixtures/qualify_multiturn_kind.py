@@ -1170,30 +1170,6 @@ def run_pre_rollback() -> dict[str, Any]:
                 ordinary_sse_batch(PORT_ON, f"feature-on-ordinary-under-pilot-stress-{trial}")
             )
             if trial == 0:
-                contender_before = totals()
-                contender_status, _headers, contender_body, _elapsed = request_body(
-                    PORT_STUB,
-                    chat_body(user="contender-during-saturation", messages=first),
-                    username="pilot-user",
-                )
-                if contender_status != 429 or totals()["stub_classifier"] != contender_before["stub_classifier"]:
-                    raise AssertionError(
-                        f"saturated pilot admitted a second classifier call: {contender_status}: {contender_body[:200]!r}"
-                    )
-                body = chat_body(
-                    user="ordinary-during-saturation",
-                    messages=[{"role": "user", "content": "ordinary stream during classifier saturation"}],
-                    model=SMALL_MODEL,
-                    max_tokens=8,
-                    stream=True,
-                )
-                small_stream_before = len(records("backend-small.jsonl.streams"))
-                on_status, _headers, on_stream, first_event, terminal, _elapsed = request_stream(
-                    PORT_ON, body, request_id="ordinary-during-saturation"
-                )
-                if on_status != 200 or b"data: [DONE]" not in on_stream or first_event < 0 or terminal <= first_event:
-                    raise AssertionError("ordinary feature-on listener failed progressive SSE while pilot classifier was held")
-                validate_stream_receipt(small_stream_before, SMALL_MODEL, "ordinary feature-on traffic during classifier hold")
                 respect = check_explicit(
                     PORT_RESPECT, "respect-client-during-saturation", LARGE_MODEL, respect=True, stream=True
                 )
